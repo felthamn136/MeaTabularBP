@@ -88,6 +88,7 @@ class ManualEntryTests(unittest.TestCase):
         archive_readings(self.database, [("2026-01-01 08:00:00", "130", "80", "70", "0", "1")])
         with closing(connect_database(self.database)) as connection:
             with connection:
+                connection.execute("DROP TABLE imported_readings")
                 connection.execute("DROP TABLE manual_readings")
                 connection.execute("PRAGMA user_version = 9")
 
@@ -161,6 +162,26 @@ class ManualEntryViewTests(unittest.TestCase):
         self.app.show_selected_reading(None)
         self.assertIn("Manually entered", self.app.selected_details.get())
         self.assertIn("not recorded", self.app.selected_details.get())
+
+    def test_inconsistent_pressure_requires_confirmation_without_changing_values(self):
+        self.app.open_manual_entry()
+        dialog = self.app.manual_entry_dialog
+        self.fill(dialog.rows[0], ("01/01/2026", "08:30", "80", "100", "65"))
+        with patch("bp_app.manual_entry_view.messagebox.askyesno", return_value=False) as confirm:
+            dialog.save()
+        self.assertIn("Systolic is not greater", confirm.call_args.args[1])
+        self.assertFalse(self.database.exists())
+        self.assertTrue(dialog.winfo_exists())
+        with (
+            patch("bp_app.manual_entry_view.messagebox.askyesno", return_value=True),
+            patch("bp_app.manual_entry_view.messagebox.showinfo"),
+        ):
+            dialog.save()
+        self.assertEqual(load_archive(self.database)[0][1:4], (80, 100, 65))
+        self.app.table.selection_set(self.app.table.get_children()[0])
+        self.app.show_selected_reading(None)
+        self.assertIn("Check values", self.app.selected_details.get())
+        self.assertIn("not a diagnosis", self.app.selected_details.get())
 
     def test_invalid_and_duplicate_batches_preserve_entries_for_editing(self):
         self.app.open_manual_entry()

@@ -8,6 +8,7 @@ from tkinter import messagebox, ttk
 
 from .date_picker import DatePicker, format_custom_date
 from .manual_entry import parse_manual_measurement, save_manual_measurements
+from .readings import measurement_warnings
 
 
 @dataclass
@@ -137,6 +138,17 @@ class ManualEntryDialog(tk.Toplevel):
             except ValueError as exc:
                 messagebox.showerror("Invalid measurement", f"Entry {index}: {exc}", parent=self)
                 return
+        flagged = [
+            str(index) for index, item in enumerate(measurements, 1)
+            if measurement_warnings(item.systolic, item.diastolic, item.pulse)
+        ]
+        if flagged and not messagebox.askyesno(
+            "Check measurements",
+            "Systolic is not greater than diastolic in entry " + ", ".join(flagged)
+            + ". Check the original values. This is not a diagnosis.\n\nSave unchanged?",
+            parent=self, default="no",
+        ):
+            return
         try:
             save_manual_measurements(self.database, measurements)
         except (OSError, sqlite3.Error, ValueError, OverflowError) as exc:

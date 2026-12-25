@@ -121,6 +121,7 @@ class StatisticsTests(unittest.TestCase):
 
     def test_successful_transfer_refreshes_visible_statistics(self):
         app = self.open_app()
+        app.address.set("11:22:33:44:55:66")
         reading = (f"{date.today().isoformat()} 09:00:00", 125, 85, 65, 0, 0)
         with patch("bp_app.service.download_readings", return_value=[reading]):
             app.download_button.invoke()

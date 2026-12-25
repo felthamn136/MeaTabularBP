@@ -2,23 +2,48 @@
 
 import sqlite3
 import tkinter as tk
-from tkinter import messagebox, ttk
+from datetime import datetime
+from pathlib import Path
+from tkinter import filedialog, messagebox, ttk
 
+from .branding import create_brand_label
 from .gp_details_view import GPDetailsEditor
 from .personal_details_view import PersonalDetailsEditor
+from .paths import create_user_backup
 from .targets import TargetConflictError, load_targets, parse_targets, save_targets
 
 
 class Settings(ttk.Frame):
-    def __init__(self, parent, database):
+    def __init__(self, parent, database, dark_mode, change_appearance, brand_image=None):
         super().__init__(parent, padding=12)
         self.database = database
         self.snapshot = None
         self.values = tuple(tk.StringVar(master=self) for _ in range(4))
         self.status = tk.StringVar(master=self, value="Open Settings to load personal ranges.")
 
-        self.personal_details = PersonalDetailsEditor(self, database)
-        self.personal_details.pack(fill="x", anchor="n", pady=(0, 12))
+        header = ttk.Frame(self)
+        header.pack(fill="x", anchor="n", pady=(0, 12))
+        self.brand_label = create_brand_label(header, brand_image)
+        if self.brand_label is not None:
+            self.brand_label.pack(side="right", anchor="ne", padx=(8, 0))
+        header_content = ttk.Frame(header)
+        header_content.pack(side="left", fill="both", expand=True)
+        appearance = ttk.Frame(header_content)
+        appearance.pack(fill="x", anchor="n", pady=(0, 10))
+        self.dark_mode = tk.BooleanVar(master=self, value=dark_mode)
+        self.dark_mode_button = ttk.Checkbutton(
+            appearance, text="Dark mode", variable=self.dark_mode,
+            command=lambda: change_appearance(self.dark_mode),
+        )
+        self.dark_mode_button.pack(side="left")
+        ttk.Label(appearance, text="Chart accessibility colours and PDF reports are unchanged.").pack(
+            side="left", padx=(12, 0)
+        )
+        self.backup_button = ttk.Button(appearance, text="Back up database...", command=self.backup)
+        self.backup_button.pack(side="left", padx=(12, 0))
+
+        self.personal_details = PersonalDetailsEditor(header_content, database)
+        self.personal_details.pack(fill="x", anchor="n")
         lower = ttk.Frame(self)
         lower.pack(fill="x", anchor="n")
         lower.columnconfigure(0, weight=1)
@@ -51,6 +76,27 @@ class Settings(ttk.Frame):
         ttk.Label(targets, textvariable=self.status).grid(row=6, column=0, columnspan=2, sticky="w", pady=(10, 0))
         for variable in self.values:
             variable.trace_add("write", self.values_changed)
+
+    def backup(self):
+        filename = filedialog.asksaveasfilename(
+            parent=self.winfo_toplevel(), title="Create a database backup",
+            defaultextension=".sqlite3", filetypes=(("SQLite database", "*.sqlite3"),),
+            initialfile=f"readings-backup-{datetime.now():%Y%m%d-%H%M%S}.sqlite3",
+        )
+        if not filename:
+            return False
+        try:
+            create_user_backup(self.database, Path(filename))
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            messagebox.showerror("Could not create database backup", str(exc), parent=self.winfo_toplevel())
+            return False
+        messagebox.showinfo(
+            "Database backup created",
+            "The backup was checked successfully. It contains unencrypted health data; "
+            "store it securely, preferably on separate storage.",
+            parent=self.winfo_toplevel(),
+        )
+        return True
 
     def is_dirty(self):
         if self.snapshot is None:

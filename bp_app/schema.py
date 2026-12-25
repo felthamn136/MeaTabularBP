@@ -5,7 +5,7 @@ import uuid
 from contextlib import closing
 
 
-SCHEMA_VERSION = 10
+SCHEMA_VERSION = 11
 APPLICATION_ID = 0x4D425031
 READING_COLUMNS = (
     ("datetime", "TEXT", 1, 1),
@@ -20,11 +20,51 @@ CURRENT_READING_COLUMNS = (
     ("datetime", "TEXT", 1, 0),
     *READING_COLUMNS[1:],
 )
+_SECONDARY_MARKERS = {}
+
+
+def database_is_required(path):
+    marker = path.with_name(f".{path.name}.required")
+    secondary = _SECONDARY_MARKERS.get(path.resolve())
+    return marker.exists() or (secondary is not None and secondary.exists())
+
+
+def database_available(path):
+    if path.is_file():
+        return True
+    if path.exists():
+        raise OSError(f"Database path is not a file: {path}")
+    if database_is_required(path):
+        raise FileNotFoundError(
+            f"The existing readings database is missing: {path}. "
+            "Do not create a new database; restore a verified backup."
+        )
+    return False
+
+
+def mark_database_required(path, safety_folder=None):
+    if not path.is_file():
+        raise FileNotFoundError(f"Readings database not found: {path}")
+    markers = [path.with_name(f".{path.name}.required")]
+    if safety_folder is not None:
+        safety_folder.mkdir(parents=True, exist_ok=True)
+        markers.append(safety_folder / ".primary-database-required")
+    for marker in markers:
+        try:
+            with marker.open("x", encoding="utf-8") as file:
+                file.write("Mea Tabula readings database has been initialized.\n")
+        except FileExistsError:
+            if not marker.is_file():
+                raise OSError(f"Database marker is not a file: {marker}")
+    if safety_folder is not None:
+        _SECONDARY_MARKERS[path.resolve()] = markers[-1]
 
 
 def connect_database(path, *, read_only=False):
     if read_only:
         connection = sqlite3.connect(path.resolve().as_uri() + "?mode=ro", uri=True, timeout=15)
+    elif database_is_required(path):
+        connection = sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True, timeout=15)
     else:
         connection = sqlite3.connect(path, timeout=15)
     try:
@@ -107,6 +147,10 @@ def backup_v9_database(connection, path):
     return backup_database(connection, path, "pre-manual-readings")
 
 
+def backup_v10_database(connection, path):
+    return backup_database(connection, path, "pre-csv-import")
+
+
 def validate_session_schema(connection, version):
     tables = {
         row[0] for row in connection.execute(
@@ -126,6 +170,8 @@ def validate_session_schema(connection, version):
         expected_tables.update(("medications", "medication_events"))
     if version >= 10:
         expected_tables.add("manual_readings")
+    if version >= 11:
+        expected_tables.add("imported_readings")
     if tables != expected_tables:
         raise sqlite3.DatabaseError(f"Unrecognized version-{version} database schema; migration was not attempted.")
     expected = {
@@ -209,6 +255,12 @@ def validate_session_schema(connection, version):
         )
     if version >= 10:
         expected["manual_readings"] = (("reading_id", "INTEGER", 0, 1),)
+    if version >= 11:
+        expected["imported_readings"] = (
+            ("reading_id", "INTEGER", 0, 1),
+            ("movement_recorded", "INTEGER", 1, 0),
+            ("heartbeat_recorded", "INTEGER", 1, 0),
+        )
     for table, columns in expected.items():
         actual = tuple(
             (row[1], row[2].upper(), row[3], row[5])
@@ -220,6 +272,52 @@ def validate_session_schema(connection, version):
         raise sqlite3.DatabaseError("Database integrity check failed; migration was not attempted.")
     if connection.execute("PRAGMA foreign_key_check").fetchall():
         raise sqlite3.DatabaseError("Database foreign-key check failed; migration was not attempted.")
+
+
+def validate_current_database(path):
+    with closing(connect_database(path, read_only=True)) as connection:
+        if (connection.execute("PRAGMA user_version").fetchone()[0] != SCHEMA_VERSION
+                or connection.execute("PRAGMA application_id").fetchone()[0] != APPLICATION_ID):
+            raise sqlite3.DatabaseError("Unrecognized database version or application ID.")
+        validate_session_schema(connection, SCHEMA_VERSION)
+        triggers = {
+            row[0] for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")
+        }
+        required = {
+            "gp_details_guard", "measurement_notes_guard", "measurement_notes_no_replace",
+            "medication_events_update_guard", "medications_update_guard",
+            "note_audit_created", "note_audit_updated", "note_audit_deleted",
+            "note_audit_no_delete", "note_audit_no_replace", "note_audit_no_update",
+            "personal_details_guard", "personal_targets_guard", "sessions_update_guard",
+            *(f"session_readings_completed_{action}" for action in ("insert", "update", "delete")),
+            *(f"session_readings_revision_{action}" for action in ("insert", "update", "delete")),
+            *(f"medication_events_revision_{action}" for action in ("insert", "update", "delete")),
+        }
+        if missing := required - triggers:
+            raise sqlite3.DatabaseError(
+                "Database safety triggers are missing: " + ", ".join(sorted(missing))
+            )
+        unique_timestamp = any(
+            row[2] and not row[4] and tuple(
+                column[0] for column in connection.execute("SELECT name FROM pragma_index_info(?)", (row[1],))
+            ) == ("datetime",)
+            for row in connection.execute("PRAGMA index_list(readings)")
+        )
+        if not unique_timestamp:
+            raise sqlite3.DatabaseError("Database timestamp uniqueness constraint is missing.")
+        expected_foreign_keys = {
+            "session_readings": {("sessions", "session_id", "session_id", "RESTRICT", "RESTRICT"),
+                                 ("readings", "reading_id", "reading_id", "RESTRICT", "RESTRICT")},
+            "measurement_notes": {("readings", "reading_id", "reading_id", "RESTRICT", "RESTRICT")},
+            "note_audit": {("readings", "reading_id", "reading_id", "RESTRICT", "RESTRICT")},
+            "medication_events": {("medications", "medication_id", "medication_id", "NO ACTION", "RESTRICT")},
+            "manual_readings": {("readings", "reading_id", "reading_id", "NO ACTION", "CASCADE")},
+            "imported_readings": {("readings", "reading_id", "reading_id", "NO ACTION", "CASCADE")},
+        }
+        for table, expected in expected_foreign_keys.items():
+            actual = {tuple(row[2:7]) for row in connection.execute(f"PRAGMA foreign_key_list({table})")}
+            if actual != expected:
+                raise sqlite3.DatabaseError(f"Database foreign-key definitions are invalid for {table}.")
 
 
 def migrate_v1_to_v2(connection):
@@ -495,11 +593,28 @@ def migrate_v9_to_v10(connection):
     )
 
 
+def migrate_v10_to_v11(connection):
+    connection.execute(
+        """CREATE TABLE imported_readings (
+            reading_id INTEGER PRIMARY KEY REFERENCES readings(reading_id) ON DELETE CASCADE,
+            movement_recorded INTEGER NOT NULL CHECK (movement_recorded IN (0, 1)),
+            heartbeat_recorded INTEGER NOT NULL CHECK (heartbeat_recorded IN (0, 1))
+        )"""
+    )
+
+
 def initialize_database(path):
+    database_available(path)
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(connect_database(path)) as connection:
         version = connection.execute("PRAGMA user_version").fetchone()[0]
         application_id = connection.execute("PRAGMA application_id").fetchone()[0]
+        if (version == 0 and application_id == 0
+                and database_is_required(path)
+                and not validate_legacy_schema(connection)):
+            raise sqlite3.DatabaseError(
+                "The existing readings database is empty or uninitialized; restore a verified backup."
+            )
         if version > SCHEMA_VERSION:
             raise sqlite3.DatabaseError(f"Database schema version {version} is newer than supported.")
         if version == SCHEMA_VERSION:
@@ -516,7 +631,7 @@ def initialize_database(path):
                 if application_id != APPLICATION_ID:
                     raise sqlite3.DatabaseError("Unrecognized database application ID.")
                 return
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
                 raise sqlite3.DatabaseError(f"Unsupported database schema version {version}.")
             if (version == 0 and application_id != 0) or (version != 0 and application_id != APPLICATION_ID):
                 raise sqlite3.DatabaseError("Unrecognized database application ID.")
@@ -576,8 +691,10 @@ def initialize_database(path):
                         backup_v7_database(source, path)
                     elif version == 8:
                         backup_v8_database(source, path)
-                    else:
+                    elif version == 9:
                         backup_v9_database(source, path)
+                    else:
+                        backup_v10_database(source, path)
             if version < 2:
                 migrate_v1_to_v2(connection)
             if version < 3:
@@ -594,5 +711,7 @@ def initialize_database(path):
                 migrate_v7_to_v8(connection)
             if version < 9:
                 migrate_v8_to_v9(connection)
-            migrate_v9_to_v10(connection)
+            if version < 10:
+                migrate_v9_to_v10(connection)
+            migrate_v10_to_v11(connection)
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

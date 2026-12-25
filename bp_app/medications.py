@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Optional
 
-from .schema import connect_database, initialize_database
+from .schema import connect_database, database_available, initialize_database
 
 
 REPORTED_STATUSES = {"Taken": "taken", "Not taken": "not_taken", "Unsure": "unsure"}
@@ -100,7 +100,7 @@ def validate_event(data: EventInput):
 
 
 def load_medication_workspace(database):
-    if not database.exists():
+    if not database_available(database):
         return (), ()
     initialize_database(database)
     with closing(connect_database(database, read_only=True)) as connection:

@@ -1,4 +1,5 @@
 import sqlite3
+import shutil
 import tempfile
 import threading
 import unittest
@@ -7,10 +8,14 @@ from contextlib import closing
 from pathlib import Path
 from unittest.mock import patch
 
-from bp_app.paths import prepare_database_path
-from bp_app.schema import APPLICATION_ID, SCHEMA_VERSION, connect_database, initialize_database
+from bp_app.paths import create_user_backup, prepare_database_path
+from bp_app.schema import (
+    APPLICATION_ID, SCHEMA_VERSION, connect_database, initialize_database,
+    mark_database_required, validate_current_database,
+)
 from bp_app.sessions import (
-    assign_readings, create_session, list_session_readings, list_session_summaries, unassign_reading,
+    assign_readings, create_session, list_session_readings, list_session_summaries,
+    load_session_workspace, unassign_reading,
 )
 from bp_app.storage import archive_readings, load_archive
 
@@ -71,6 +76,82 @@ def create_v1_database(database):
 
 
 class DatabaseRelocationTests(unittest.TestCase):
+    def test_missing_database_does_not_restore_stale_legacy_or_create_empty(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            legacy = home / "old"
+            archive_readings(legacy / "readings.sqlite3", [FIRST])
+            destination = prepare_database_path(home, legacy)
+            archive_readings(destination, [SECOND])
+            mark_database_required(destination, legacy)
+            destination.unlink()
+            with self.assertRaisesRegex(FileNotFoundError, "existing readings database is missing"):
+                prepare_database_path(home, legacy)
+            with self.assertRaisesRegex(FileNotFoundError, "existing readings database is missing"):
+                load_archive(destination)
+            with self.assertRaisesRegex(FileNotFoundError, "existing readings database is missing"):
+                archive_readings(destination, [SINGLE])
+            self.assertFalse(destination.exists())
+            destination.with_name(f".{destination.name}.required").unlink()
+            with self.assertRaisesRegex(FileNotFoundError, "existing readings database is missing"):
+                load_archive(destination)
+            with self.assertRaisesRegex(FileNotFoundError, "existing readings database is missing"):
+                archive_readings(destination, [SINGLE])
+            with self.assertRaisesRegex(FileNotFoundError, "existing readings database is missing"):
+                prepare_database_path(home, legacy)
+            self.assertEqual(len(load_archive(legacy / "readings.sqlite3")), 1)
+
+    def test_user_backup_preserves_snapshot_and_never_overwrites(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            source = path / "readings.sqlite3"
+            backup = path / "backup.sqlite3"
+            archive_readings(source, [FIRST])
+            create_user_backup(source, backup)
+            archive_readings(source, [SECOND])
+            self.assertEqual(load_archive(backup), [(FIRST[0], *(int(v) for v in FIRST[1:]))])
+            with self.assertRaises(FileExistsError):
+                create_user_backup(source, backup)
+            self.assertEqual(len(load_archive(backup)), 1)
+            self.assertEqual(len(load_archive(source)), 2)
+
+    def test_backup_can_be_restored_without_overwriting_existing_data(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            source, backup, previous = path / "readings.sqlite3", path / "backup.sqlite3", path / "previous.sqlite3"
+            archive_readings(source, [FIRST])
+            mark_database_required(source)
+            create_user_backup(source, backup)
+            archive_readings(source, [SECOND])
+            source.rename(previous)
+            shutil.copyfile(backup, source)
+            validate_current_database(source)
+            self.assertEqual(len(load_archive(source)), 1)
+            self.assertEqual(len(load_archive(previous)), 2)
+            self.assertEqual(len(load_archive(backup)), 1)
+
+    def test_user_backup_rejects_missing_schema_protection(self):
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder)
+            source, backup = path / "readings.sqlite3", path / "backup.sqlite3"
+            archive_readings(source, [FIRST])
+            with closing(connect_database(source)) as connection, connection:
+                connection.execute("DROP TRIGGER measurement_notes_no_replace")
+            with self.assertRaisesRegex(sqlite3.DatabaseError, "measurement_notes_no_replace"):
+                create_user_backup(source, backup)
+            self.assertFalse(backup.exists())
+            self.assertEqual(len(load_archive(source)), 1)
+
+    def test_initialized_database_replaced_with_empty_file_is_not_recreated(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            archive_readings(database, [FIRST])
+            mark_database_required(database)
+            database.write_bytes(b"")
+            with self.assertRaisesRegex(sqlite3.DatabaseError, "empty or uninitialized"):
+                initialize_database(database)
+            self.assertEqual(database.stat().st_size, 0)
+
     def test_reading_id_migration_backup_is_copied_during_relocation(self):
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder)
@@ -213,6 +294,31 @@ class DatabaseRelocationTests(unittest.TestCase):
 
 
 class SessionDatabaseTests(unittest.TestCase):
+    def test_large_valid_measurements_do_not_overflow_session_sums(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            maximum = 9223372036854775807
+            readings = [
+                ("2026-01-01 08:00:00", maximum, 80, 70, 0, 0),
+                ("2026-01-01 08:01:00", maximum, 80, 70, 0, 0),
+            ]
+            archive_readings(database, readings)
+            session = create_session(database, "2026-01-01", "morning")
+            assign_readings(database, session, [row[0] for row in readings])
+            self.assertEqual(list_session_summaries(database)[0][4], maximum * 2)
+            self.assertEqual(load_session_workspace(database)[0][0].systolic_sum, maximum * 2)
+
+    def test_current_schema_validation_detects_missing_trigger(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            archive_readings(database, [FIRST])
+            validate_current_database(database)
+            with closing(connect_database(database)) as connection, connection:
+                connection.execute("DROP TRIGGER measurement_notes_no_replace")
+            with self.assertRaisesRegex(sqlite3.DatabaseError, "measurement_notes_no_replace"):
+                validate_current_database(database)
+            self.assertEqual(len(load_archive(database)), 1)
+
     def test_v1_migration_adds_stable_reading_ids_and_preserves_sessions(self):
         with tempfile.TemporaryDirectory() as folder:
             database = Path(folder) / "readings.sqlite3"

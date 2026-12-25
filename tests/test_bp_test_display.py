@@ -33,6 +33,27 @@ class ReadingTests(unittest.TestCase):
         # Finalize Tk variables on the Tk thread before a later transfer worker runs.
         self.addCleanup(gc.collect)
 
+    def test_settings_backup_uses_selected_path_and_reports_errors(self):
+        with tempfile.TemporaryDirectory() as folder:
+            data = Path(folder)
+            database, backup = data / "readings.sqlite3", data / "backup.sqlite3"
+            archive_readings(database, [("2026-01-01 10:00:00", 120, 80, 70, 0, 0)])
+            root = tk.Tk()
+            root.withdraw()
+            self.addCleanup(root.destroy)
+            app = ReadingDisplay(root, data, data, database)
+            with (
+                patch("bp_app.settings.filedialog.asksaveasfilename", return_value=str(backup)),
+                patch("bp_app.settings.messagebox.showinfo") as success,
+                patch("bp_app.settings.messagebox.showerror") as error,
+            ):
+                app.settings.backup_button.invoke()
+                success.assert_called_once()
+                self.assertEqual(load_archive(backup), load_archive(database))
+                app.settings.backup_button.invoke()
+                error.assert_called_once()
+                self.assertEqual(load_archive(backup), load_archive(database))
+
     def test_settings_validate_save_edit_and_reopen_targets(self):
         with tempfile.TemporaryDirectory() as folder:
             data = Path(folder)
@@ -167,6 +188,45 @@ class ReadingTests(unittest.TestCase):
             )
             root.return_value.destroy.assert_called_once()
 
+    def test_startup_marks_database_and_refuses_missing_database_on_reopen(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            database = home / "SQLite_UserDate" / "readings.sqlite3"
+            legacy = home / "MeaTabularBP" / "readings"
+            with (
+                patch("sys.argv", ["bp_test_display.py"]),
+                patch.dict("os.environ", {"LOCALAPPDATA": str(home)}),
+                patch("bp_test_display.Path.home", return_value=home),
+                patch("bp_test_display.tk.Tk"),
+                patch("bp_test_display.ReadingDisplay") as display,
+                patch("bp_test_display.messagebox.showerror") as error,
+            ):
+                bp_test_display.main()
+                archive_readings(database, [("2026-01-02 10:00:00", 121, 81, 71, 0, 0)])
+                archive_readings(legacy / "readings.sqlite3", [("2026-01-01 10:00:00", 120, 80, 70, 0, 0)])
+                database.unlink()
+                with self.assertRaises(SystemExit):
+                    bp_test_display.main()
+                self.assertIn("database is missing", error.call_args.args[1])
+                self.assertEqual(display.call_count, 1)
+                self.assertFalse(database.exists())
+
+    def test_startup_reports_preview_cleanup_failure_without_blocking_app(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            with (
+                patch("sys.argv", ["bp_test_display.py"]),
+                patch.dict("os.environ", {"LOCALAPPDATA": str(home)}),
+                patch("bp_test_display.Path.home", return_value=home),
+                patch("bp_test_display.tk.Tk"),
+                patch("bp_test_display.ReadingDisplay") as display,
+                patch("bp_test_display.cleanup_abandoned_previews", return_value=["locked preview"]),
+                patch("bp_test_display.messagebox.showwarning") as warning,
+            ):
+                bp_test_display.main()
+            display.assert_called_once()
+            self.assertIn("locked preview", warning.call_args.args[1])
+
     def test_loads_all_rows_in_column_order(self):
         with tempfile.TemporaryDirectory() as folder:
             path = Path(folder) / "user1.csv"
@@ -211,6 +271,19 @@ class ReadingTests(unittest.TestCase):
             self.assertNotIn("-p", command)
             self.assertNotIn("-n", command)
             self.assertNotIn("-t", command)
+
+    def test_download_passes_selected_model_and_rejects_unsupported_models(self):
+        with tempfile.TemporaryDirectory() as folder:
+            directory = Path(folder)
+            (directory / "omblepy.py").touch()
+            failed = subprocess.CompletedProcess([], 1, "", "connection failed")
+            with patch("bp_app.omblepy_adapter.subprocess.run", return_value=failed) as run:
+                with self.assertRaisesRegex(RuntimeError, "connection failed"):
+                    download_readings(directory, directory / "data", "11:22:33:44:55:66", "HEM-7155T")
+                self.assertEqual(run.call_args.args[0][-4:], ["-d", "HEM-7155T", "-m", "11:22:33:44:55:66"])
+                with self.assertRaises(ValueError):
+                    download_readings(directory, directory / "data", "11:22:33:44:55:66", "HEM-7188T")
+                run.assert_called_once()
 
     def test_successful_download_loads_saved_csv(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -366,7 +439,8 @@ class ReadingTests(unittest.TestCase):
                 root.update()
                 self.assertEqual(len(app.table.get_children()), 0)
                 download.assert_not_called()
-                transfer_tab = next(tab for tab in app.tabs.tabs() if app.tabs.tab(tab, "text") == "Device Transfer")
+                app.address.set("11:22:33:44:55:66")
+                transfer_tab = next(tab for tab in app.tabs.tabs() if app.tabs.tab(tab, "text") == "Device Settings")
                 app.tabs.select(transfer_tab)
                 app.download_button.invoke()
                 deadline = time.monotonic() + 5
@@ -473,23 +547,35 @@ class ReadingTests(unittest.TestCase):
             self.assertTrue(app.dashboard.sync_button.instate(["!disabled"]))
             self.assertTrue(app.dashboard.manual_entry_button.instate(["!disabled"]))
             self.assertTrue(app.dashboard.statistics_button.instate(["!disabled"]))
+            self.assertTrue(app.dashboard.import_csv_button.instate(["!disabled"]))
             self.assertTrue(app.dashboard.refresh_button.instate(["!disabled"]))
             self.assertTrue(app.dashboard.report_button.instate(["!disabled"]))
+            self.assertTrue(app.dashboard.assessment_button.instate(["!disabled"]))
+            self.assertTrue(app.dashboard.monitoring_protocol_button.instate(["!disabled"]))
+            self.assertEqual(app.dashboard.monitoring_protocol_button.cget("text"), "Prompted BP Protocol")
             app.dashboard.report_button.invoke()
             self.assertEqual(app.report_dialog.title(), "Generate GP Report")
             self.assertTrue(app.report_dialog.close())
+            app.dashboard.assessment_button.invoke()
+            self.assertEqual(app.assessment_dialog.title(), "Home Monitoring Assessment")
+            app.assessment_dialog.close()
+            app.dashboard.monitoring_protocol_button.invoke()
+            self.assertEqual(app.monitoring_protocol_dialog.title(), "Prompted blood pressure monitoring protocol")
+            protocol_dialog = app.monitoring_protocol_dialog
+            app.dashboard.monitoring_protocol_button.invoke()
+            self.assertIs(app.monitoring_protocol_dialog, protocol_dialog)
+            app.monitoring_protocol_dialog.close()
             self.assertTrue(all(
                 widget.instate(["disabled"]) for widget in buttons
                 if widget not in (
                     app.dashboard.sync_button, app.dashboard.statistics_button, app.dashboard.refresh_button,
-                    app.dashboard.report_button, app.dashboard.manual_entry_button,
+                    app.dashboard.report_button, app.dashboard.manual_entry_button, app.dashboard.import_csv_button,
+                    app.dashboard.assessment_button, app.dashboard.monitoring_protocol_button,
                 )
             ))
             self.assertTrue(any(widget.winfo_class() == "Canvas" for widget in widgets))
-            chart_display = next(
-                widget for widget in widgets
-                if widget.winfo_class() == "TCombobox" and widget.instate(["readonly"])
-            )
+            chart_display = app.dashboard.chart_display
+            self.assertTrue(chart_display.instate(["readonly"]))
             self.assertEqual(
                 tuple(chart_display.cget("values")),
                 ("Individual Measurements", "Morning Sessions", "Evening Sessions"),
@@ -884,6 +970,24 @@ class ReadingTests(unittest.TestCase):
             )
             self.assertEqual(dashboard.chart_data.pulse[0].bpm, 65)
             self.assertTrue(all("Average (2 readings)" in text for text in dashboard.point_details.values()))
+            dashboard.line_style.set("Straight Lines (Raw)")
+            dashboard.line_style.event_generate("<<ComboboxSelected>>")
+
+            dashboard.period.set("30 Days")
+            dashboard.period.event_generate("<<ComboboxSelected>>")
+            root.update()
+            self.assertEqual((dashboard.chart_data.reading_count, dashboard.chart_data.total), (3, 3))
+            self.assertEqual([point.systolic for point in dashboard.chart_data.pressure], [115, 120])
+            self.assertEqual([point.bpm for point in dashboard.chart_data.pulse], [65, 65])
+            for style in ("Straight Lines (Raw)", "Smoothed Trend Line", "Hybrid (Raw Dots + Smooth Line)"):
+                dashboard.line_style.set(style)
+                dashboard.line_style.event_generate("<<ComboboxSelected>>")
+                self.assertIn("daily averages", dashboard.summary_text.get())
+                self.assertEqual(len(dashboard.point_details), 6)
+                self.assertTrue(any("Daily average (2 readings)" in text and "120/75 mmHg" in text
+                                    for text in dashboard.point_details.values()))
+                if style != "Straight Lines (Raw)":
+                    self.assertIn("3-day moving average", dashboard.summary_text.get())
             dashboard.line_style.set("Straight Lines (Raw)")
             dashboard.line_style.event_generate("<<ComboboxSelected>>")
 
@@ -1398,7 +1502,7 @@ class ReadingTests(unittest.TestCase):
             self.assertIn("130/85 mmHg", app.selected_details.get())
             self.assertIn("Movement flag: 1", app.selected_details.get())
             self.assertIn("Irregular heartbeat flag: 0", app.selected_details.get())
-            self.assertTrue(any(app.tabs.tab(tab, "text") == "Device Transfer" for tab in app.tabs.tabs()))
+            self.assertTrue(any(app.tabs.tab(tab, "text") == "Device Settings" for tab in app.tabs.tabs()))
 
     def test_history_shows_both_and_unrecognized_device_flags(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1495,7 +1599,7 @@ class ReadingTests(unittest.TestCase):
                 root.update()
                 self.assertEqual(app.sort_dropdown.get(), "Newest first")
                 history = app.tabs.select()
-                transfer = next(tab for tab in app.tabs.tabs() if app.tabs.tab(tab, "text") == "Device Transfer")
+                transfer = next(tab for tab in app.tabs.tabs() if app.tabs.tab(tab, "text") == "Device Settings")
                 app.tabs.select(transfer)
                 root.update()
                 self.assertEqual(app.tabs.select(), history)
@@ -1977,6 +2081,7 @@ class ReadingTests(unittest.TestCase):
             ):
                 app = ReadingDisplay(root, data, data, database)
                 root.update()
+                app.address.set("11:22:33:44:55:66")
                 app.range_dropdown.set("Custom")
                 app.range_dropdown.event_generate("<<ComboboxSelected>>")
                 root.update()
@@ -2022,6 +2127,7 @@ class ReadingTests(unittest.TestCase):
                 clock.today.return_value = date(2026, 1, 1)
                 app = ReadingDisplay(root, data, data, database)
                 root.update()
+                app.address.set("11:22:33:44:55:66")
                 app.range_dropdown.set("1 day")
                 app.range_dropdown.event_generate("<<ComboboxSelected>>")
                 app.sort_dropdown.set("Oldest first")

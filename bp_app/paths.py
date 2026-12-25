@@ -5,7 +5,7 @@ import shutil
 import sqlite3
 from contextlib import closing
 
-from .schema import CURRENT_READING_COLUMNS, READING_COLUMNS
+from .schema import CURRENT_READING_COLUMNS, READING_COLUMNS, database_available, validate_current_database
 
 
 def verify_database(connection):
@@ -63,11 +63,31 @@ def copy_database(source, destination):
                 destination.unlink(missing_ok=True)
 
 
+def create_user_backup(source, destination):
+    if not database_available(source):
+        raise FileNotFoundError(f"Readings database not found: {source}")
+    copy_database(source, destination)
+    try:
+        validate_current_database(destination)
+    except (OSError, sqlite3.Error):
+        try:
+            destination.unlink(missing_ok=True)
+        except OSError as exc:
+            raise OSError(f"Invalid backup could not be removed: {destination}") from exc
+        raise
+
+
 def prepare_database_path(home, legacy_folder):
     folder = home / "SQLite_UserDate"
     destination = folder / "readings.sqlite3"
     legacy = legacy_folder / "readings.sqlite3"
     lock = folder / ".readings-relocation.lock"
+    database_available(destination)
+    if (legacy_folder / ".primary-database-required").exists() and not destination.is_file():
+        raise FileNotFoundError(
+            f"The existing readings database is missing: {destination}. "
+            "Do not create a new database; restore a verified backup."
+        )
     if legacy.exists() and not legacy.is_file():
         raise OSError(f"Previous database path is not a file: {legacy}")
     if not legacy.is_file():
@@ -94,6 +114,7 @@ def prepare_database_path(home, legacy_folder):
             "readings.pre-session-lifecycle-*.sqlite3", "readings.pre-personal-details-*.sqlite3",
             "readings.pre-gp-details-*.sqlite3", "readings.pre-gp-name-*.sqlite3",
             "readings.pre-medication-*.sqlite3", "readings.pre-manual-readings-*.sqlite3",
+            "readings.pre-csv-import-*.sqlite3",
         ):
             for backup in sorted(legacy_folder.glob(pattern)):
                 if backup.is_file():

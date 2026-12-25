@@ -1,11 +1,13 @@
 """Tkinter display for the blood pressure application."""
 
 import csv
+import json
 import queue
 import re
 import sqlite3
 import subprocess
 import threading
+import uuid
 from collections import deque
 from datetime import date, datetime, timedelta
 from pathlib import Path
@@ -14,19 +16,28 @@ from tkinter import filedialog, font, messagebox, ttk
 from typing import Optional, Tuple
 
 from .dashboard import Dashboard
+from .appearance import Appearance, apply_current_appearance, load_dark_mode, save_dark_mode
+from .branding import create_brand_label
+from .csv_import_view import CSVImportDialog
 from .date_picker import DatePicker, format_custom_date
+from .device_connection import (
+    DEFAULT_MODEL, DEVICE_MODELS, DeviceSelection, load_device_selection, save_device_selection,
+    scan_bluetooth_devices, validate_device_selection,
+)
+from .help_view import HelpWindow
+from .home_assessment_view import HomeAssessmentDialog
 from .manual_entry_view import ManualEntryDialog
 from .medication_view import MedicationRegister
+from .monitoring_protocol_view import MonitoringProtocolDialog
 from .notes import NoteConflictError, NoteSnapshot, delete_note, load_note, save_note
-from .omblepy_adapter import DEVICE_ADDRESS
-from .readings import FIELDS
+from .readings import FIELDS, measurement_warnings
 from .report_view import ReportDialog
 from .service import transfer_readings
 from .session_view import MeasurementSessions
 from .sessions import list_session_readings
 from .settings import Settings
 from .statistics_view import MeasurementStatistics
-from .storage import load_archive
+from .storage import load_archive, reading_source
 from .sync_log import append_sync_error, sync_log_path
 from .targets import load_targets
 
@@ -72,6 +83,7 @@ def create_calendar_icon(root, color):
 
 
 def center_window(window, parent):
+    apply_current_appearance(window)
     parent.update_idletasks()
     window.update_idletasks()
     x = parent.winfo_rootx() + (parent.winfo_width() - window.winfo_reqwidth()) // 2
@@ -102,20 +114,20 @@ def describe_transfer_error(error, stage):
         )
     if isinstance(error, FileNotFoundError):
         return (
-            "A file needed for synchronisation could not be found. Check the Omblepy folder in Device Transfer, "
+            "A file needed for synchronisation could not be found. Check the Omblepy folder in Device Settings, "
             "then try again."
         )
     if isinstance(error, (csv.Error, UnicodeError, ValueError)):
         return "The transferred data could not be read. Please try synchronising again and check the technical details."
     details = str(error).lower()
     if "not a valid mac address or uuid" in details:
-        return "The monitor's Bluetooth address is not valid. Check the address in Device Transfer and try again."
+        return "The monitor's Bluetooth address is not valid. Check the address in Device Settings and try again."
     if "modulenotfounderror" in details or "importerror" in details:
         return "A component needed for synchronisation could not be loaded. Check the Omblepy setup and dependencies."
     if "bleakdevicenotfounderror" in details or "not advertising within" in details:
         return (
             "The monitor could not be found. Check that Bluetooth is on, the monitor is nearby and in transfer mode, "
-            "and its address in Device Transfer is correct."
+            "and its address in Device Settings is correct."
         )
     return (
         "The monitor could not be synchronised. Check that it is paired, nearby and in transfer mode, "
@@ -228,7 +240,7 @@ class SyncDialog(tk.Toplevel):
             text="1. Make sure your monitor is paired with this computer.\n"
                  "2. Put the monitor in its Bluetooth transfer mode.\n"
                  "3. Select Start synchronisation and wait for it to finish.\n\n"
-                 "To change the Bluetooth address or Omblepy folder, use Device Transfer.",
+                 "To change the Bluetooth address or Omblepy folder, use Device Settings.",
             justify="left", wraplength=430,
         ).pack(anchor="w")
         self.progress = ttk.Progressbar(content, mode="determinate", maximum=4, length=430)
@@ -289,10 +301,48 @@ class ReadingDisplay:
             size=heading_size + 1 if heading_size > 0 else heading_size - 2, weight="bold"
         )
         ttk.Style(root).configure("TLabelframe.Label", font=self.section_heading_font)
+        self.appearance_path = database.parent / "appearance.json"
+        self.appearance = Appearance(root, self.section_heading_font)
+        root._appearance_controller = self.appearance
+        try:
+            dark_mode = load_dark_mode(self.appearance_path)
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError) as exc:
+            messagebox.showerror(
+                "Could not load appearance", f"Using light mode. {exc}", parent=root,
+            )
+            dark_mode = False
+        if dark_mode:
+            self.appearance.apply(True)
         self.folder = tk.StringVar(value=str(folder) if folder else "")
         self.data_folder = data_folder
         self.database = database
-        self.address = tk.StringVar(value=DEVICE_ADDRESS)
+        self.device_selection_path = database.with_name("device.json")
+        try:
+            _, saved_device = load_device_selection(self.device_selection_path)
+        except (OSError, UnicodeError, json.JSONDecodeError, ValueError, TypeError) as exc:
+            messagebox.showerror(
+                "Could not load device settings",
+                f"Select and connect your monitor again. {exc}", parent=root,
+            )
+            saved_device = None
+        initial_model = saved_device.model if saved_device else DEFAULT_MODEL
+        initial_address = saved_device.address if saved_device else ""
+        self.model_labels = {f"{model} - {name}": model for model, name in DEVICE_MODELS.items()}
+        self.model_label = tk.StringVar(value=next(
+            label for label, model in self.model_labels.items() if model == initial_model
+        ))
+        self.address = tk.StringVar(value=initial_address)
+        self.device_name = tk.StringVar(value=saved_device.name if saved_device else "")
+        self.selected_device_address = saved_device.address if saved_device else None
+        self.address.trace_add("write", self.device_address_changed)
+        self.device_status = tk.StringVar(value=(
+            "Saved monitor loaded. Verify it is ready, then connect."
+            if saved_device else "Select a model and monitor, then connect and save."
+        ))
+        self.discovered_devices = ()
+        self.scan_results = queue.Queue()
+        self.scanning = False
+        self.pending_device = None
         self.status = tk.StringVar(value="No readings in this test yet.")
         self.selected_details = tk.StringVar(value="Select a measurement above to view its details.")
         self.selected_range = "All Readings"
@@ -307,6 +357,10 @@ class ReadingDisplay:
         self.sync_error_dialog: Optional[SyncErrorDialog] = None
         self.sync_log_dialog: Optional[SyncLogDialog] = None
         self.manual_entry_dialog = None
+        self.csv_import_dialog = None
+        self.assessment_dialog = None
+        self.monitoring_protocol_dialog = None
+        self.help_window = None
         self.download_stage = "reading"
         self.note_snapshot: Optional[NoteSnapshot] = None
         self.note_item: Optional[str] = None
@@ -319,40 +373,57 @@ class ReadingDisplay:
         )
         root.bind("<Destroy>", self.release_calendar_icons, add="+")
         root.title("MeaTabularBP")
-        root.geometry("1200x720")
+        root.geometry("1280x720")
         root.protocol("WM_DELETE_WINDOW", self.close)
 
+        toolbar = ttk.Frame(root)
+        toolbar.pack(fill="x", padx=10, pady=(8, 0))
+        self.help_button = ttk.Button(toolbar, text="Help", command=self.open_help)
+        self.help_button.pack(side="right")
         self.tabs = ttk.Notebook(root)
-        self.tabs.pack(fill="both", expand=True, padx=10, pady=(10, 0))
+        self.tabs.pack(fill="both", expand=True, padx=10, pady=(4, 0))
         self.dashboard = Dashboard(
             self.tabs, DASHBOARD_PERIOD_OPTIONS, self.calendar_icons, self.open_calendar,
             lambda: load_archive(self.database), parse_custom_date, format_custom_date,
             lambda: load_targets(self.database).targets,
             lambda period: list_session_readings(self.database, period),
             self.open_sync, lambda: self.tabs.select(self.statistics), self.open_report, self.open_manual_entry,
+            self.open_csv_import, self.open_assessment, self.open_monitoring_protocol,
         )
         self.tabs.add(self.dashboard, text="Dashboard")
         history = ttk.Frame(self.tabs, padding=8)
         self.tabs.add(history, text="Measurement History")
         self.measurement_sessions = MeasurementSessions(
             self.tabs, self.database, self.open_calendar, parse_custom_date, self.calendar_icons,
+            self.dashboard.brand_image,
         )
         self.tabs.add(self.measurement_sessions, text="Measurement Sessions")
-        self.statistics = MeasurementStatistics(self.tabs, self.load_statistics_measurements)
+        self.statistics = MeasurementStatistics(
+            self.tabs, self.load_statistics_measurements, self.dashboard.brand_image,
+        )
         self.tabs.add(self.statistics, text="Statistics")
-        self.medication_register = MedicationRegister(self.tabs, self.database, parse_custom_date, center_window)
+        self.medication_register = MedicationRegister(
+            self.tabs, self.database, parse_custom_date, center_window, self.dashboard.brand_image,
+        )
         self.tabs.add(self.medication_register, text="Medication Register")
-        self.settings = Settings(self.tabs, self.database)
+        self.settings = Settings(
+            self.tabs, self.database, self.appearance.dark, self.change_appearance, self.dashboard.brand_image,
+        )
         self.tabs.add(self.settings, text="Settings")
         transfer = ttk.Frame(self.tabs, padding=10)
-        self.tabs.add(transfer, text="Device Transfer")
+        self.tabs.add(transfer, text="Device Settings")
         self.tabs.select(self.dashboard)
         self.history_tab = str(history)
         self.active_tab = str(self.dashboard)
         self.tabs.bind("<<NotebookTabChanged>>", self.change_tab)
 
-        filters = ttk.LabelFrame(history, text="Measurement date range", padding=8)
-        filters.pack(fill="x", pady=(0, 4))
+        history_header = ttk.Frame(history)
+        history_header.pack(fill="x", pady=(0, 4))
+        self.history_brand_label = create_brand_label(history_header, self.dashboard.brand_image)
+        if self.history_brand_label is not None:
+            self.history_brand_label.pack(side="right", anchor="ne", padx=(8, 0))
+        filters = ttk.LabelFrame(history_header, text="Measurement date range", padding=8)
+        filters.pack(side="left", fill="both", expand=True)
         self.range_dropdown = ttk.Combobox(
             filters, values=PERIOD_OPTIONS, width=20, state="readonly"
         )
@@ -434,25 +505,62 @@ class ReadingDisplay:
         )
         self.note_delete_button.pack(side="left")
 
-        controls = ttk.Frame(transfer)
-        controls.pack(fill="x")
-        ttk.Label(
+        transfer_header = ttk.Frame(transfer)
+        transfer_header.pack(fill="x")
+        self.device_brand_label = create_brand_label(transfer_header, self.dashboard.brand_image)
+        if self.device_brand_label is not None:
+            self.device_brand_label.pack(side="right", anchor="ne", padx=(8, 0))
+        controls = ttk.Frame(transfer_header)
+        controls.pack(side="left", fill="both", expand=True)
+        transfer_intro = ttk.Label(
             controls,
-            text="Activate the monitor's Bluetooth transfer mode, then select Device ready.",
-        ).grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 10))
-        ttk.Label(controls, text="Omblepy folder").grid(row=1, column=0, sticky="w")
-        self.folder_entry = ttk.Entry(controls, textvariable=self.folder)
-        self.folder_entry.grid(row=1, column=1, sticky="ew", padx=8)
-        self.browse_button = ttk.Button(controls, text="Browse...", command=self.choose_folder)
-        self.browse_button.grid(row=1, column=2)
-        ttk.Label(controls, text="Bluetooth address").grid(row=2, column=0, sticky="w", pady=8)
+            text="Choose your monitor model and put the paired device in Bluetooth transfer mode. "
+                 "Other models are supported by Omblepy but have not been tested in this app.",
+            wraplength=950, justify="left",
+        )
+        transfer_intro.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 10))
+        controls.bind("<Configure>", lambda event: transfer_intro.configure(wraplength=max(1, event.width)), add="+")
+        ttk.Label(controls, text="Monitor model").grid(row=1, column=0, sticky="w")
+        self.model_dropdown = ttk.Combobox(
+            controls, textvariable=self.model_label, values=tuple(self.model_labels), state="readonly",
+        )
+        self.model_dropdown.grid(row=1, column=1, sticky="ew", padx=8)
+        self.model_dropdown.bind("<<ComboboxSelected>>", self.device_model_changed)
+        self.scan_button = ttk.Button(controls, text="Find nearby devices", command=self.start_device_scan)
+        self.scan_button.grid(row=1, column=2)
+        ttk.Label(controls, text="Nearby devices").grid(row=2, column=0, sticky="w", pady=(8, 0))
+        self.nearby_dropdown = ttk.Combobox(controls, state="disabled")
+        self.nearby_dropdown.grid(row=2, column=1, columnspan=2, sticky="ew", padx=(8, 0), pady=(8, 0))
+        self.nearby_dropdown.bind("<<ComboboxSelected>>", self.select_discovered_device)
+        ttk.Label(controls, text="Bluetooth address").grid(row=3, column=0, sticky="w", pady=8)
         self.address_entry = ttk.Entry(controls, textvariable=self.address)
-        self.address_entry.grid(row=2, column=1, sticky="ew", padx=8)
-        self.download_button = ttk.Button(controls, text="Device ready - start transfer", command=self.start_download)
-        self.download_button.grid(row=2, column=2)
+        self.address_entry.grid(row=3, column=1, sticky="ew", padx=8)
+        self.forget_device_button = ttk.Button(controls, text="Forget saved device", command=self.forget_device)
+        self.forget_device_button.grid(row=3, column=2)
+        ttk.Label(controls, text="Device name").grid(row=4, column=0, sticky="w")
+        ttk.Label(controls, textvariable=self.device_name).grid(row=4, column=1, sticky="w", padx=8)
+        ttk.Label(controls, text="Omblepy folder").grid(row=5, column=0, sticky="w", pady=(8, 0))
+        self.folder_entry = ttk.Entry(controls, textvariable=self.folder)
+        self.folder_entry.grid(row=5, column=1, sticky="ew", padx=8, pady=(8, 0))
+        self.browse_button = ttk.Button(controls, text="Browse...", command=self.choose_folder)
+        self.browse_button.grid(row=5, column=2, pady=(8, 0))
+        self.download_button = ttk.Button(
+            controls, text="Connect and save device", command=lambda: self.start_download(save_device=True),
+        )
+        self.download_button.grid(row=6, column=2, pady=(10, 0))
+        ttk.Label(controls, textvariable=self.device_status, wraplength=700).grid(
+            row=6, column=0, columnspan=2, sticky="w", pady=(10, 0),
+        )
         controls.columnconfigure(1, weight=1)
-        ttk.Label(transfer, text="Transferred readings appear in Measurement History.").pack(anchor="w", pady=10)
+        ttk.Label(
+            transfer,
+            text="Select your device carefully: nearby names do not prove the model. The app does not pair devices "
+                 "or change monitor settings. It imports user 1 readings into this person's database; "
+                 "do not connect another person's monitor.",
+            wraplength=950, justify="left",
+        ).pack(anchor="w", pady=10)
         ttk.Label(root, textvariable=self.status, padding=10).pack(fill="x")
+        apply_current_appearance(root)
 
         try:
             rows = load_archive(self.database)
@@ -541,10 +649,45 @@ class ReadingDisplay:
         ):
             control.configure(state=state)
 
-    def open_report(self):
+    def open_report(self, assessment=None, parent=None):
+        parent = self.root if parent is None else parent
         self.report_dialog = ReportDialog(
-            self.root, self.database, parse_custom_date, center_window, self.calendar_icons,
+            parent, self.database, parse_custom_date, center_window, self.calendar_icons,
+            self.dashboard.palette_name, self.dashboard.line_style_name, self.dashboard.active_display_mode,
+            assessment,
         )
+        if parent is not self.root:
+            report = self.report_dialog
+            report.bind(
+                "<Destroy>",
+                lambda event: parent.grab_set() if event.widget is report and parent.winfo_exists() else None,
+                add="+",
+            )
+
+    def open_assessment(self):
+        if self.assessment_dialog is not None and self.assessment_dialog.winfo_exists():
+            self.assessment_dialog.lift()
+            return
+        self.assessment_dialog = HomeAssessmentDialog(
+            self.root, self.database, parse_custom_date, center_window, self.calendar_icons, self.open_report,
+        )
+
+    def open_monitoring_protocol(self):
+        if self.monitoring_protocol_dialog is not None and self.monitoring_protocol_dialog.winfo_exists():
+            self.monitoring_protocol_dialog.lift()
+            return
+        self.monitoring_protocol_dialog = MonitoringProtocolDialog(self.root, center_window)
+
+    def change_appearance(self, variable):
+        previous = self.appearance.dark
+        selected = variable.get()
+        try:
+            self.appearance.apply(selected)
+            save_dark_mode(self.appearance_path, selected)
+        except (OSError, tk.TclError) as exc:
+            self.appearance.apply(previous)
+            variable.set(previous)
+            messagebox.showerror("Could not save appearance", str(exc), parent=self.root)
 
     def open_manual_entry(self):
         if self.manual_entry_dialog is not None and self.manual_entry_dialog.winfo_exists():
@@ -558,6 +701,22 @@ class ReadingDisplay:
         if self.note_is_dirty():
             self.transfer_refresh_deferred = True
             self.status.set("Manual measurements saved. History will refresh after you save or cancel the note.")
+        else:
+            self.refresh_history()
+        self.dashboard.refresh()
+
+    def open_csv_import(self):
+        if self.csv_import_dialog is not None and self.csv_import_dialog.winfo_exists():
+            self.csv_import_dialog.lift()
+            return
+        self.csv_import_dialog = CSVImportDialog(
+            self.root, self.database, center_window, self.csv_import_saved,
+        )
+
+    def csv_import_saved(self, _count):
+        if self.note_is_dirty():
+            self.transfer_refresh_deferred = True
+            self.status.set("CSV measurements imported. History will refresh after you save or cancel the note.")
         else:
             self.refresh_history()
         self.dashboard.refresh()
@@ -637,6 +796,7 @@ class ReadingDisplay:
                 f"{parsed.hour:02d}:{parsed.minute:02d}:{parsed.second:02d}"
             )
             snapshot = load_note(self.database, stored_timestamp)
+            source = reading_source(self.database, stored_timestamp)
         except (OSError, sqlite3.Error, ValueError) as exc:
             messagebox.showerror("Could not load note", str(exc), parent=self.root)
             self.restore_note_selection()
@@ -646,10 +806,20 @@ class ReadingDisplay:
         self.note_snapshot = snapshot
         self.set_note_text(snapshot.text)
         prefix = f"{timestamp}   |   {systolic}/{diastolic} mmHg   |   Pulse: {pulse} bpm   |   "
-        if movement == "" and irregular == "":
+        if source == "manual":
             self.selected_details.set(prefix + "Manually entered   |   Device flags: not recorded")
         else:
-            self.selected_details.set(prefix + f"Movement flag: {movement}   |   Irregular heartbeat flag: {irregular}")
+            source_label = "CSV import   |   " if source == "csv" else ""
+            self.selected_details.set(
+                prefix + source_label + f"Movement flag: {movement if movement != '' else 'Not recorded'}   |   "
+                f"Irregular heartbeat flag: {irregular if irregular != '' else 'Not recorded'}"
+            )
+        warnings = measurement_warnings(systolic, diastolic, pulse)
+        if warnings:
+            self.selected_details.set(
+                self.selected_details.get() + "   |   Check values: " + " ".join(warnings)
+                + " Verify the original; this is not a diagnosis."
+            )
 
     def restore_note_selection(self):
         if self.note_item and self.table.exists(self.note_item):
@@ -779,7 +949,101 @@ class ReadingDisplay:
         elif selected == str(self.settings):
             self.settings.open()
 
+    def open_help(self):
+        if self.help_window is not None and self.help_window.winfo_exists():
+            self.help_window.deiconify()
+            self.help_window.lift()
+        else:
+            self.help_window = HelpWindow(self.root)
+
+    def device_address_changed(self, *_args):
+        if self.selected_device_address and self.address.get().strip().casefold() != (
+            self.selected_device_address.casefold()
+        ):
+            self.device_name.set("")
+            self.selected_device_address = None
+            self.device_status.set("Address changed. Confirm the monitor before connecting.")
+
+    def device_model_changed(self, _event=None):
+        self.device_status.set("Model changed. Confirm the monitor and address before connecting.")
+
+    def start_device_scan(self):
+        if self.busy:
+            messagebox.showinfo("Device operation in progress", "Please wait for it to finish.", parent=self.root)
+            return
+        self.scanning = True
+        self.discovered_devices = ()
+        self.nearby_dropdown.set("")
+        self.nearby_dropdown.configure(values=())
+        self.set_download_busy(True)
+        self.device_status.set("Searching for nearby Bluetooth devices. Keep the monitor in transfer mode.")
+
+        def worker():
+            try:
+                self.scan_results.put((scan_bluetooth_devices(), None))
+            except (OSError, ValueError, TypeError, RuntimeError) as exc:
+                self.scan_results.put((None, exc.with_traceback(None)))
+
+        threading.Thread(target=worker, daemon=True).start()
+        self.root.after(100, self.check_device_scan)
+
+    def check_device_scan(self):
+        try:
+            devices, error = self.scan_results.get_nowait()
+        except queue.Empty:
+            self.root.after(100, self.check_device_scan)
+            return
+        self.scanning = False
+        if error is not None:
+            self.set_download_busy(False)
+            self.device_status.set("Bluetooth search failed. Check Bluetooth and try again.")
+            messagebox.showerror("Could not search for devices", str(error), parent=self.root)
+            return
+        self.discovered_devices = devices
+        self.nearby_dropdown.configure(values=tuple(
+            f"{device.name or 'Unnamed device'} ({device.address})" for device in devices
+        ))
+        self.set_download_busy(False)
+        if devices:
+            self.device_status.set(
+                "Choose your monitor from nearby devices. Confirm its model and address before connecting."
+            )
+        else:
+            self.device_status.set(
+                "No nearby devices found. Check Bluetooth and transfer mode, then search again or enter an address."
+            )
+
+    def select_discovered_device(self, _event=None):
+        index = self.nearby_dropdown.current()
+        if index < 0 or index >= len(self.discovered_devices):
+            return
+        device = self.discovered_devices[index]
+        self.address.set(device.address)
+        self.selected_device_address = device.address
+        self.device_name.set(device.name)
+        self.device_status.set("Confirm this is your monitor, then select Connect and save device.")
+
+    def forget_device(self):
+        if not messagebox.askyesno(
+            "Forget saved device",
+            "Remove the saved monitor name and address from this application?",
+            parent=self.root,
+        ):
+            return
+        try:
+            save_device_selection(self.device_selection_path, None)
+        except (OSError, UnicodeError, ValueError) as exc:
+            messagebox.showerror("Could not forget device", str(exc), parent=self.root)
+            return
+        self.address.set("")
+        self.device_name.set("")
+        self.selected_device_address = None
+        self.device_status.set("Saved monitor removed. Select a model and monitor to connect again.")
+
     def open_sync(self):
+        if self.scanning:
+            messagebox.showinfo("Bluetooth search in progress", "Please wait for the search to finish.", parent=self.root)
+            return
         if self.sync_dialog is not None:
             self.sync_dialog.lift()
             return
@@ -836,11 +1100,16 @@ class ReadingDisplay:
     def set_download_busy(self, busy):
         self.busy = busy
         state = "disabled" if busy else "normal"
-        for control in (self.folder_entry, self.browse_button, self.address_entry, self.download_button):
+        for control in (
+            self.folder_entry, self.browse_button, self.address_entry, self.download_button,
+            self.scan_button, self.forget_device_button,
+        ):
             control.configure(state=state)
+        self.model_dropdown.configure(state="disabled" if busy else "readonly")
+        self.nearby_dropdown.configure(state="readonly" if not busy and self.discovered_devices else "disabled")
         self.dashboard.sync_button.configure(state=state)
 
-    def start_download(self):
+    def start_download(self, *, save_device=False):
         if self.busy:
             messagebox.showinfo(
                 "Reading in progress", "Please wait for the current transfer to finish.",
@@ -851,19 +1120,35 @@ class ReadingDisplay:
         address = self.address.get().strip()
         if not folder_text or not address:
             self.show_sync_error(
-                "The Omblepy folder or Bluetooth address is missing. Add them in Device Transfer, then try again.",
+                "The Omblepy folder or Bluetooth address is missing. Add them in Device Settings, then try again.",
                 ValueError("The Omblepy folder and Bluetooth address are required."), "configuration",
+            )
+            return
+        try:
+            model = self.model_labels.get(self.model_label.get())
+            if model is None:
+                raise ValueError("Select an Omblepy-supported monitor model.")
+            name = self.device_name.get() if (
+                self.selected_device_address and self.selected_device_address.casefold() == address.casefold()
+            ) else ""
+            selection = validate_device_selection(DeviceSelection(model, address, name))
+        except ValueError as exc:
+            self.show_sync_error(
+                "Check the monitor model and Bluetooth address in Device Settings, then try again.",
+                exc, "configuration",
             )
             return
         try:
             folder = Path(folder_text).expanduser().resolve()
         except (OSError, RuntimeError, ValueError) as exc:
             self.show_sync_error(
-                "The Omblepy folder could not be opened. Check the folder in Device Transfer, then try again.",
+                "The Omblepy folder could not be opened. Check the folder in Device Settings, then try again.",
                 exc, "configuration",
             )
             return
         self.download_stage = "reading"
+        self.pending_device = selection if save_device else None
+        transfer_folder = self.data_folder / uuid.uuid4().hex
         self.set_download_busy(True)
         if self.sync_dialog is not None:
             self.sync_dialog.begin()
@@ -872,8 +1157,9 @@ class ReadingDisplay:
         def worker():
             try:
                 result = transfer_readings(
-                    folder, self.data_folder, address, self.database,
+                    folder, transfer_folder, address, self.database,
                     on_progress=lambda stage: self.results.put((TRANSFER_PROGRESS, stage)),
+                    model=selection.model,
                 )
                 self.results.put((result, None))
             except (
@@ -898,6 +1184,7 @@ class ReadingDisplay:
             if self.sync_dialog is not None:
                 self.sync_dialog.show_stage(error)
         if error is not None:
+            self.pending_device = None
             self.set_download_busy(False)
             self.status.set("Transfer or archive failed; displayed readings may be out of date.")
             if self.sync_dialog is not None:
@@ -906,6 +1193,17 @@ class ReadingDisplay:
             return
         rows, added, duplicates, conflicts = result
         details = []
+        device_save_error = None
+        if self.pending_device is not None:
+            try:
+                save_device_selection(self.device_selection_path, self.pending_device)
+            except (OSError, UnicodeError, ValueError) as exc:
+                device_save_error = exc
+                self.device_status.set("Readings were saved, but the monitor selection could not be saved.")
+                details.append("The monitor selection could not be saved.")
+            else:
+                self.device_status.set("Transfer complete. Monitor model and address saved for future use.")
+            self.pending_device = None
         history_error = None
         if self.note_is_dirty():
             self.transfer_refresh_deferred = True
@@ -934,6 +1232,14 @@ class ReadingDisplay:
                 details.append("Measurement statistics could not be refreshed.")
         if conflicts:
             details.append(f"{conflicts} conflicting timestamp(s) were skipped; stored readings were not changed.")
+        flagged = sum(bool(measurement_warnings(*row[1:4])) for row in rows)
+        value_warning = (
+            f"{flagged} saved measurement(s) have zero, negative, non-integer or inconsistent values. "
+            "Check the original values in Measurement History. This is not a diagnosis."
+            if flagged else ""
+        )
+        if value_warning:
+            details.append(value_warning)
         self.set_download_busy(False)
         if self.sync_dialog is not None:
             self.sync_dialog.finish(
@@ -941,24 +1247,35 @@ class ReadingDisplay:
                 + (" " + " ".join(details) if details else ""),
                 True,
             )
+        if device_save_error is not None:
+            messagebox.showerror(
+                "Could not save device",
+                f"The readings were saved, but the monitor selection was not saved: {device_save_error}",
+                parent=self.sync_dialog or self.root,
+            )
         if history_error is not None:
             self.show_sync_error(
                 "The readings were saved, but Measurement History could not be refreshed. "
                 "Try reopening Measurement History."
-                + (f" {conflicts} conflicting timestamp(s) were skipped." if conflicts else ""),
+                + (f" {conflicts} conflicting timestamp(s) were skipped." if conflicts else "")
+                + (f" {value_warning}" if value_warning else ""),
                 history_error, "display",
             )
-        elif conflicts:
+        elif conflicts or value_warning:
             messagebox.showwarning(
-                "Conflicting readings",
-                f"{conflicts} readings had timestamps already stored with different values. "
-                "The stored readings were not changed.",
+                "Check readings" if value_warning else "Conflicting readings",
+                (f"{conflicts} readings had timestamps already stored with different values. "
+                 "The stored readings were not changed." if conflicts else "")
+                + ("\n\n" if conflicts and value_warning else "") + value_warning,
                 parent=self.sync_dialog or self.root,
             )
 
     def close(self):
         if self.busy:
-            messagebox.showinfo("Reading in progress", "Please wait for the read to finish before closing.")
+            messagebox.showinfo(
+                "Device operation in progress",
+                "Please wait for the Bluetooth search or transfer to finish before closing.",
+            )
             return
         if not self.confirm_note_changes():
             return
@@ -969,5 +1286,10 @@ class ReadingDisplay:
             return
         if self.manual_entry_dialog is not None and self.manual_entry_dialog.winfo_exists():
             if not self.manual_entry_dialog.close():
+                return
+        if self.csv_import_dialog is not None and self.csv_import_dialog.winfo_exists():
+            self.csv_import_dialog.close()
+        if self.monitoring_protocol_dialog is not None and self.monitoring_protocol_dialog.winfo_exists():
+            if not self.monitoring_protocol_dialog.close():
                 return
         self.root.destroy()

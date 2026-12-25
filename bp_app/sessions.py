@@ -7,11 +7,29 @@ from dataclasses import dataclass
 from datetime import date
 from typing import Optional
 
-from .schema import connect_database, initialize_database
+from .schema import connect_database, database_available, initialize_database
 
 
 class SessionConflictError(RuntimeError):
     """A session or assignment changed since it was loaded."""
+
+
+class _IntegerSum:
+    def __init__(self):
+        self.total = 0
+
+    def step(self, value):
+        if value is not None:
+            if type(value) is not int:
+                raise ValueError("A saved measurement has an invalid numeric value.")
+            self.total += value
+
+    def finalize(self):
+        return str(self.total)
+
+
+def _register_integer_sum(connection):
+    connection.create_aggregate("measurement_sum", 1, _IntegerSum)
 
 
 @dataclass(frozen=True)
@@ -100,14 +118,15 @@ def unassign_reading(database, session_id, timestamp):
 
 
 def list_session_summaries(database):
-    if not database.exists():
+    if not database_available(database):
         return []
     initialize_database(database)
     with closing(connect_database(database, read_only=True)) as connection:
-        return connection.execute(
+        _register_integer_sum(connection)
+        rows = connection.execute(
             """SELECT s.session_id, s.session_date, s.period,
-                      COUNT(r.datetime), COALESCE(SUM(r.sys), 0),
-                      COALESCE(SUM(r.dia), 0), COALESCE(SUM(r.bpm), 0),
+                      COUNT(r.datetime), COALESCE(measurement_sum(r.sys), '0'),
+                      COALESCE(measurement_sum(r.dia), '0'), COALESCE(measurement_sum(r.bpm), '0'),
                       CASE
                           WHEN COUNT(r.datetime) = 0 THEN 'empty'
                           WHEN COUNT(r.datetime) = 1 THEN 'single'
@@ -119,12 +138,13 @@ def list_session_summaries(database):
                GROUP BY s.session_id, s.session_date, s.period
                ORDER BY s.session_date, s.session_id"""
         ).fetchall()
+    return [(*row[:4], *(int(value) for value in row[4:7]), row[7]) for row in rows]
 
 
 def list_session_readings(database, period):
     if period not in ("morning", "evening"):
         raise ValueError("Session period must be morning or evening.")
-    if not database.exists():
+    if not database_available(database):
         return []
     initialize_database(database)
     with closing(connect_database(database, read_only=True)) as connection:
@@ -140,14 +160,16 @@ def list_session_readings(database, period):
 
 
 def load_session_workspace(database):
-    if not database.exists():
+    if not database_available(database):
         return (), ()
     initialize_database(database)
     with closing(connect_database(database, read_only=True)) as connection:
+        _register_integer_sum(connection)
         connection.execute("BEGIN")
         sessions = connection.execute(
             """SELECT s.session_id, s.session_date, s.period, s.created_utc, s.status, s.finished_utc, s.revision,
-                      COUNT(r.reading_id), COALESCE(SUM(r.sys), 0), COALESCE(SUM(r.dia), 0), COALESCE(SUM(r.bpm), 0)
+                      COUNT(r.reading_id), COALESCE(measurement_sum(r.sys), '0'),
+                      COALESCE(measurement_sum(r.dia), '0'), COALESCE(measurement_sum(r.bpm), '0')
                FROM sessions AS s
                LEFT JOIN session_readings AS sr ON sr.session_id = s.session_id
                LEFT JOIN readings AS r ON r.reading_id = sr.reading_id
@@ -162,7 +184,10 @@ def load_session_workspace(database):
                LEFT JOIN sessions AS s ON s.session_id = sr.session_id
                ORDER BY r.datetime DESC"""
         ).fetchall()
-    return tuple(SessionSnapshot(*row) for row in sessions), tuple(SessionReading(*row) for row in readings)
+    return (
+        tuple(SessionSnapshot(*row[:8], *(int(value) for value in row[8:11])) for row in sessions),
+        tuple(SessionReading(*row) for row in readings),
+    )
 
 
 def change_session_status(database, snapshot: SessionSnapshot, status):

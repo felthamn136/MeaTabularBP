@@ -9,11 +9,17 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 
 from .date_picker import DatePicker, format_custom_date
-from .report_data import ReportOptions, load_report_data
+from .preview_files import PreviewLease
+from .readings import measurement_warnings
+from .report_data import ReportOptions, earliest_report_date, load_report_data, validate_report_options
 
 
 class ReportDialog(tk.Toplevel):
-    def __init__(self, parent, database, parse_date, center_window, calendar_icons):
+    def __init__(
+        self, parent, database, parse_date, center_window, calendar_icons,
+        palette="Normal Vision", line_style="Straight Lines (Raw)", chart_display="Individual Measurements",
+        assessment=None,
+    ):
         super().__init__(parent)
         self.withdraw()
         self.transient(parent)
@@ -23,9 +29,19 @@ class ReportDialog(tk.Toplevel):
         self.parse_date = parse_date
         self.preview_bytes = None
         self.preview_files = []
+        self.preview_lease = None
+        self.palette = palette
+        self.line_style = line_style
+        self.chart_display = chart_display
+        self.assessment = assessment
+        self.include_assessment = tk.BooleanVar(master=self, value=assessment is not None)
         self.period = tk.StringVar(master=self, value="Last 30 days")
         self.start = tk.StringVar(master=self)
         self.end = tk.StringVar(master=self)
+        if assessment is not None:
+            self.period.set("Custom")
+            self.start.set(format_custom_date(assessment.start))
+            self.end.set(format_custom_date(assessment.end))
         self.include_medications = tk.BooleanVar(master=self, value=True)
         self.include_events = tk.BooleanVar(master=self, value=True)
         self.include_notes = tk.BooleanVar(master=self, value=True)
@@ -42,9 +58,15 @@ class ReportDialog(tk.Toplevel):
         ttk.Label(content, text="Reporting period").pack(anchor="w")
         self.period_box = ttk.Combobox(
             content, textvariable=self.period, state="readonly", width=23,
-            values=("Last 7 days", "Last 30 days", "All measurements", "Custom"),
+            values=("24 Hrs (today)", "Last 7 days", "Last 30 days", "Last 12 months", "Custom"),
         )
         self.period_box.pack(anchor="w", pady=(3, 8))
+        ttk.Label(
+            content,
+            text=f"Chart settings from Dashboard: {chart_display}; {line_style}; {palette}.\n"
+                 "Personal blood pressure ranges are always shown. Maximum period: one year.",
+            wraplength=500, justify="left",
+        ).pack(anchor="w", pady=(0, 8))
         dates = ttk.Frame(content)
         dates.pack(fill="x")
         self.date_controls = []
@@ -69,6 +91,14 @@ class ReportDialog(tk.Toplevel):
             ("Include measurement notes", self.include_notes),
         ):
             ttk.Checkbutton(content, text=label, variable=variable).pack(anchor="w", pady=(8, 0))
+        if assessment is not None:
+            ttk.Checkbutton(
+                content, text="Include reviewed home-monitoring assessment", variable=self.include_assessment,
+            ).pack(anchor="w", pady=(8, 0))
+            ttk.Label(
+                content, text="The assessment section lists all reviewed readings, including those not selected.",
+                wraplength=500,
+            ).pack(anchor="w", pady=(3, 0))
         ttk.Label(content, textvariable=self.status, wraplength=500).pack(anchor="w", pady=(12, 0))
         actions = ttk.Frame(content)
         actions.pack(fill="x", pady=(14, 0))
@@ -78,7 +108,7 @@ class ReportDialog(tk.Toplevel):
         ttk.Button(actions, text="Close", command=self.close).pack(side="left")
         for variable in (
             self.period, self.start, self.end, self.include_medications, self.include_events,
-            self.include_notes, self.include_observations,
+            self.include_notes, self.include_observations, self.include_assessment,
         ):
             variable.trace_add("write", self.options_changed)
         self.options_changed()
@@ -112,19 +142,26 @@ class ReportDialog(tk.Toplevel):
         today = date.today()
         if period == "Custom":
             start, end = self.parse_date(self.start.get()), self.parse_date(self.end.get())
-        elif period == "All measurements":
-            start, end = None, None
+            chart_period = "Custom"
+        elif period == "Last 12 months":
+            start, end = earliest_report_date(today), today
+            chart_period = "Custom"
+        elif period == "24 Hrs (today)":
+            start, end = today, today
+            chart_period = "24 Hrs"
         elif period in ("Last 7 days", "Last 30 days"):
             days = 7 if period == "Last 7 days" else 30
             start, end = today - timedelta(days=days - 1), today
+            chart_period = "7 Days" if days == 7 else "30 Days"
         else:
             raise ValueError("Choose a valid reporting period.")
-        if start is not None and start > end:
-            raise ValueError("The start date must be on or before the end date.")
-        return ReportOptions(
+        options = ReportOptions(
             start, end, self.include_medications.get(), self.include_events.get(), self.include_notes.get(),
-            self.include_observations.get(),
+            self.include_observations.get(), chart_period, self.palette, self.line_style, self.chart_display,
+            self.assessment if self.include_assessment.get() else None,
         )
+        validate_report_options(options)
+        return options
 
     def preview(self):
         self.options_changed()
@@ -142,9 +179,19 @@ class ReportDialog(tk.Toplevel):
             return
         try:
             data = load_report_data(self.database, self.selected_options())
-            fd, filename = tempfile.mkstemp(prefix="MeaTabularBP-report-", suffix=".pdf")
-            os.close(fd)
-            path = Path(filename)
+            flagged = sum(bool(measurement_warnings(item.systolic, item.diastolic, item.pulse)) for item in data.readings)
+            if flagged and not messagebox.askyesno(
+                "Check report measurements",
+                f"{flagged} measurement(s) have zero, negative, non-integer or inconsistent values. "
+                "Check the originals in Measurement History. This is not a diagnosis.\n\n"
+                "Continue generating the preview?",
+                parent=self, default="no",
+            ):
+                self.status.set("Preview cancelled. Check the measurements in Measurement History.")
+                return
+            if self.preview_lease is None:
+                self.preview_lease = PreviewLease(self.database)
+            path = self.preview_lease.create()
             self.preview_files.append(path)
             build_report_pdf(data, path)
             generated = path.read_bytes()
@@ -197,12 +244,10 @@ class ReportDialog(tk.Toplevel):
         messagebox.showinfo("Report saved", "The reviewed PDF has been saved.", parent=self)
 
     def close(self):
-        failures = []
-        for path in self.preview_files:
-            try:
-                path.unlink(missing_ok=True)
-            except OSError as exc:
-                failures.append(f"{path}: {exc}")
+        try:
+            failures = self.preview_lease.close() if self.preview_lease is not None else []
+        except (OSError, sqlite3.Error) as exc:
+            failures = [str(exc)]
         if failures:
             messagebox.showerror(
                 "Could not remove temporary previews",

@@ -46,18 +46,41 @@ class ChartDataTests(unittest.TestCase):
         self.assertEqual(labels[:2], ["Sat AM", "Sat PM"])
         self.assertEqual(labels[-2:], ["Fri AM", "Fri PM"])
 
-    def test_thirty_days_groups_into_seven_day_blocks(self):
+    def test_thirty_days_groups_measurements_by_day(self):
         rows = [
             reading("2026-11-26 10:00:00", 100, 60, 50),
+            reading("2026-11-26 11:00:00", 120, 70, 60),
             reading("2026-12-02 10:00:00", 140, 80, 60),
             reading("2026-12-03 10:00:00", 150, 90, 70),
             reading("2026-12-25 10:00:00", 160, 100, 80),
+            reading("2026-11-25 23:59:59", 220, 110, 100),
         ]
         data = build_chart_data(rows, "30 Days", today=date(2026, 12, 25))
-        self.assertEqual(data.scale, "week")
-        self.assertEqual([(point.systolic, point.diastolic) for point in data.pressure], [(120, 70), (150, 90), (160, 100)])
-        self.assertEqual([point.bpm for point in data.pulse], [55, 70, 80])
+        self.assertEqual(data.scale, "day")
+        self.assertEqual([(point.systolic, point.diastolic) for point in data.pressure], [
+            (110, 65), (140, 80), (150, 90), (160, 100),
+        ])
+        self.assertEqual([point.bpm for point in data.pulse], [55, 60, 70, 80])
+        self.assertEqual([point.reading_count for point in data.pressure], [2, 1, 1, 1])
+        self.assertEqual(data.reading_count, 5)
         self.assertEqual([label for _, label in chart_ticks(data)], [f"Day {day}" for day in range(1, 31)])
+        custom = build_chart_data(rows, "Custom", (date(2026, 11, 26), date(2026, 12, 25)))
+        self.assertEqual(custom.scale, "week")
+        self.assertFalse(custom.daily_averages)
+        self.assertEqual(len(custom.raw), 5)
+
+    def test_thirty_day_trend_weights_readings_and_does_not_skip_empty_days(self):
+        rows = [
+            reading("2026-12-22 09:00:00", 100, 60, 50),
+            reading("2026-12-24 09:00:00", 120, 80, 60),
+            reading("2026-12-24 10:00:00", 140, 90, 80),
+            reading("2026-12-25 09:00:00", 160, 100, 100),
+        ]
+        data = build_chart_data(rows, "30 Days", today=date(2026, 12, 25))
+        pressure, pulse = build_trend_points(data)
+        self.assertEqual([point.reading_count for point in pressure], [1, 3, 3])
+        self.assertEqual([point.systolic for point in pressure], [100, 140, 140])
+        self.assertEqual([point.bpm for point in pulse], [50, 80, 80])
 
     def test_all_readings_is_last_twelve_calendar_months(self):
         rows = [
@@ -142,6 +165,48 @@ class ChartDataTests(unittest.TestCase):
 
 
 class ChartRenderingTests(unittest.TestCase):
+    def test_thirty_day_markers_show_daily_averages_in_all_line_styles(self):
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        canvas = tk.Canvas(root)
+        rows = [
+            reading("2026-12-23 09:00:00", 121, 80, 61),
+            reading("2026-12-23 10:00:00", 140, 90, 80),
+            reading("2026-12-24 09:00:00", 150, 85, 75),
+            reading("2026-12-25 09:00:00", 110, 70, 55),
+        ]
+        data = build_chart_data(rows, "30 Days", today=date(2026, 12, 25))
+        for style in ("Straight Lines (Raw)", "Smoothed Trend Line", "Hybrid (Raw Dots + Smooth Line)"):
+            with self.subTest(style=style):
+                descriptions = draw_charts(canvas, 1000, 600, data, line_style=style)
+                self.assertEqual(len(descriptions), 9)
+                self.assertEqual(sum("Date: 23/12/2026" in text for text in descriptions.values()), 3)
+                self.assertTrue(any(
+                    "Daily average (2 readings)" in text and "131/85 mmHg" in text and "Bpm: 71" in text
+                    for text in descriptions.values()
+                ))
+                self.assertTrue(any("Daily average (1 reading)" in text for text in descriptions.values()))
+                self.assertFalse(any("Time:" in text for text in descriptions.values()))
+                for series, value, axis in (("systolic", 131, "pressure"), ("diastolic", 85, "pressure"),
+                                            ("pulse", 70.5, "pulse")):
+                    marker = next(
+                        item for item, text in descriptions.items()
+                        if "Date: 23/12/2026" in text and f"{series}-series" in canvas.gettags(item)
+                    )
+                    _, y1, _, y2 = canvas.coords(marker)
+                    ticks = canvas.find_withtag(f"{axis}-y-axis-tick")
+                    low, high = (int(canvas.itemcget(item, "text").split()[0]) for item in (ticks[0], ticks[-1]))
+                    bottom, top = (canvas.coords(item)[1] for item in (ticks[0], ticks[-1]))
+                    self.assertAlmostEqual((y1 + y2) / 2, bottom - (value - low) * (bottom - top) / (high - low))
+                    line = next(item for item in canvas.find_withtag(f"{series}-series")
+                                if canvas.type(item) == "line")
+                    line_y = canvas.coords(line)[1]
+                    if style == "Straight Lines (Raw)":
+                        self.assertAlmostEqual(line_y, (y1 + y2) / 2)
+                    elif series != "diastolic":
+                        self.assertNotAlmostEqual(line_y, (y1 + y2) / 2)
+
     def test_chart_gap_leaves_space_after_pressure_axis_labels(self):
         root = tk.Tk()
         root.withdraw()
@@ -196,7 +261,8 @@ class ChartRenderingTests(unittest.TestCase):
                 )
                 x1, _, x2, _ = canvas.coords(marker)
                 start = data.start.toordinal()
-                position = (today.toordinal() - start + 9.5 / 24) / ((data.end - data.start).days + 1)
+                hour = 12 if period == "30 Days" else 9.5
+                position = (today.toordinal() - start + hour / 24) / ((data.end - data.start).days + 1)
                 self.assertAlmostEqual((x1 + x2) / 2, 230 + (975 - 230) * position, places=4)
 
     def test_axis_labels_are_readable_at_different_chart_widths(self):

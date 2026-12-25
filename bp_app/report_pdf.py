@@ -3,21 +3,23 @@
 import math
 import os
 import unicodedata
-from datetime import date, datetime, time
+from datetime import date
 from pathlib import Path
 from xml.sax.saxutils import escape
 
 from reportlab.lib import colors
-from reportlab.lib.pagesizes import A4
+from reportlab.lib.pagesizes import A4, landscape
 from reportlab.lib.styles import ParagraphStyle
 from reportlab.pdfbase import pdfmetrics
 from reportlab.pdfbase.ttfonts import TTFont
 from reportlab.platypus import (
-    Flowable, Image, Paragraph, SimpleDocTemplate, Spacer, Table, TableStyle,
+    BaseDocTemplate, Flowable, Frame, Image, NextPageTemplate, PageBreak, PageTemplate, Paragraph, Spacer, Table, TableStyle,
 )
 
-from .chart_data import date_axis_ticks, fit_axis_ticks, value_axis_ticks
-from .report_data import ReportData
+from .report_chart import ReadingChart
+from .home_assessment import assessment_session_label, assessment_warnings, validate_report_assessment
+from .report_data import ReportData, validate_report_options
+from .targets import validate_targets
 
 
 NAVY = colors.HexColor("#123d62")
@@ -70,81 +72,13 @@ def display_date(value):
     return value.strftime("%d/%m/%Y")
 
 
-class ReadingChart(Flowable):
-    def __init__(self, readings, pulse=False, start=None, end=None):
-        super().__init__()
-        self.readings = readings
-        self.pulse = pulse
-        self.start = start
-        self.end = end
-        self.width = 480
-        self.height = 175
-
-    def draw(self):
-        canvas = self.canv
-        left, right, bottom, top = 38, self.width - 12, 32, self.height - 25
-        canvas.setFont(FONT, BODY_FONT_SIZE)
-        if not self.readings:
-            canvas.setFillColor(GREY)
-            canvas.drawCentredString((left + right) / 2, (bottom + top) / 2, "No measurements in this period")
-            return
-        series = (
-            (("Pulse", colors.HexColor("#16806a"), [r.pulse for r in self.readings]),)
-            if self.pulse else (
-                ("Systolic", colors.HexColor("#d5681c"), [r.systolic for r in self.readings]),
-                ("Diastolic", colors.HexColor("#0878a7"), [r.diastolic for r in self.readings]),
-            )
-        )
-        values = [value for _, _, items in series for value in items]
-        ticks = value_axis_ticks(values, max(1, int((top - bottom) // 38) - 1))
-        low, high = ticks[0], ticks[-1]
-        units = "bpm" if self.pulse else "mmHg"
-        left = max(
-            left, max(pdfmetrics.stringWidth(f"{value} {units}", FONT, BODY_FONT_SIZE) for value in ticks) + 10,
-        )
-        first_day = self.start if self.start is not None else self.readings[0].timestamp.date()
-        last_day = self.end if self.end is not None else self.readings[-1].timestamp.date()
-        first = datetime.combine(first_day, time.min)
-        last = datetime.combine(last_day, time.max)
-        duration = (last - first).total_seconds()
-        for value in ticks:
-            y = bottom + (top - bottom) * (value - low) / (high - low)
-            canvas.setStrokeColor(colors.HexColor("#e3e9ee"))
-            canvas.line(left, y, right, y)
-            canvas.setFillColor(GREY)
-            canvas.drawRightString(left - 5, y - 2, f"{value} {units}")
-        canvas.setStrokeColor(GREY)
-        canvas.line(left, bottom, right, bottom)
-        canvas.line(left, bottom, left, top)
-        for series_index, (name, color, items) in enumerate(series):
-            canvas.setStrokeColor(color)
-            canvas.setFillColor(color)
-            points = []
-            for reading, value in zip(self.readings, items):
-                x = left + (right - left) * (reading.timestamp - first).total_seconds() / duration
-                y = bottom + (top - bottom) * (value - low) / (high - low)
-                points.append((x, y))
-            for start, end in zip(points, points[1:]):
-                canvas.line(*start, *end)
-            for x, y in points:
-                canvas.circle(x, y, 1.6, stroke=0, fill=1)
-            canvas.drawString(left + series_index * 90, self.height - 8, name)
-        canvas.setFillColor(GREY)
-        def label_width(label):
-            return pdfmetrics.stringWidth(label, FONT, BODY_FONT_SIZE)
-
-        def label_position(timestamp, label):
-            x = left + (right - left) * (timestamp - first).total_seconds() / duration
-            half_width = label_width(label) / 2
-            return max(half_width, min(self.width - half_width, x))
-
-        dates = fit_axis_ticks(date_axis_ticks(first_day, last_day), label_position, label_width)
-        for timestamp, label in dates:
-            canvas.drawCentredString(label_position(timestamp, label), 15, label)
-        canvas.drawCentredString((left + right) / 2, 2, "Time" if first_day == last_day else "Date")
-
-
 def build_report_pdf(data: ReportData, destination):
+    validate_report_options(data.options)
+    if data.targets is None:
+        raise ValueError("Save your systolic and diastolic ranges in Settings before generating a report.")
+    validate_targets(data.targets)
+    if data.options.assessment is not None:
+        validate_report_assessment(data.options.assessment, data)
     register_report_fonts()
     normal = ParagraphStyle(
         "report", fontName=FONT, fontSize=BODY_FONT_SIZE, leading=12, textColor=NAVY, wordWrap="CJK",
@@ -175,10 +109,26 @@ def build_report_pdf(data: ReportData, destination):
         ]))
         return result
 
-    document = SimpleDocTemplate(
+    document = BaseDocTemplate(
         str(destination), pagesize=A4, leftMargin=48, rightMargin=48, topMargin=36, bottomMargin=40,
         title="Patient-controlled blood pressure report", author="MeaTabularBP",
     )
+    def footer(canvas, doc):
+        page_width = doc.pageTemplate.pagesize[0]
+        canvas.setStrokeColor(colors.HexColor("#cadbe5"))
+        canvas.line(48, 30, page_width - 48, 30)
+        canvas.setFont(FONT, BODY_FONT_SIZE)
+        canvas.setFillColor(GREY)
+        canvas.drawString(48, 19, "Patient-maintained record | Not a clinical assessment")
+        canvas.drawRightString(page_width - 48, 19, f"Page {doc.page}")
+
+    def page_template(name, size):
+        return PageTemplate(
+            id=name, pagesize=size, onPage=footer,
+            frames=[Frame(48, 40, size[0] - 96, size[1] - 76, id=f"{name}-frame")],
+        )
+
+    document.addPageTemplates([page_template("portrait", A4), page_template("landscape", landscape(A4))])
     width = A4[0] - 108
     assets = Path(__file__).parent / "assets"
     logo = assets / "report_logo.png"
@@ -203,9 +153,7 @@ def build_report_pdf(data: ReportData, destination):
         ("Address", ", ".join(filter(None, (gp.address_line_1, gp.address_line_2, gp.town_city, gp.county, gp.postcode)))),
         ("Telephone", gp.telephone), ("Email", gp.email),
     )) if gp is not None else ""
-    period = "All measurements" if data.options.start is None else (
-        f"{display_date(data.options.start)} to {display_date(data.options.end)} (inclusive)"
-    )
+    period = f"{display_date(data.options.start)} to {display_date(data.options.end)} (inclusive)"
     identity = [
         heading,
         text(f"Reporting period: {period}    |    Generated: {data.generated_at.strftime('%d/%m/%Y %H:%M')}"),
@@ -256,12 +204,68 @@ def build_report_pdf(data: ReportData, destination):
         story.append(table(("Session date", "Session", "Status", "Count", "Avg BP (mmHg)", "Avg pulse (bpm)"), session_rows, [width * .17, width * .15, width * .19, width * .12, width * .19, width * .18]))
     else:
         story.append(text("No sessions in this period."))
+    chart_context = (
+        f"Patient: {patient.name} | Date of birth: {display_date(date.fromisoformat(patient.date_of_birth))} | "
+        f"Period: {period}"
+    )
+    chart_description = (
+        f"Chart display: {data.options.chart_display} | Line style: {data.options.line_style} | "
+        f"Accessibility: {data.options.palette}"
+    )
+    def chart_page(title, pulse=False):
+        items = [section(title), text(chart_context), text(chart_description)]
+        if data.options.chart_period == "30 Days":
+            description = "Points show daily averages."
+            if data.options.line_style != "Straight Lines (Raw)":
+                description += " Smoothed lines use three-day, reading-weighted moving averages."
+            items.append(text(description))
+        items.append(ReadingChart(data, pulse=pulse))
+        available_height = landscape(A4)[1] - 88
+        height = sum(
+            item.wrap(landscape(A4)[0] - 108, available_height)[1] + item.getSpaceBefore() + item.getSpaceAfter()
+            for item in items
+        )
+        if height > available_height:
+            raise ValueError("Patient details are too long to fit on a chart page. Review them in Settings.")
+        return items
+
     story.extend([
-        section("Measurement history graphs"),
-        text("Individual measurements, connected in date and time order. Blood pressure is in mmHg; pulse is in bpm."),
-        ReadingChart(data.readings, start=data.options.start, end=data.options.end),
-        ReadingChart(data.readings, pulse=True, start=data.options.start, end=data.options.end),
+        NextPageTemplate("landscape"), PageBreak(),
+        *chart_page("Blood pressure"), PageBreak(),
+        *chart_page("Pulse", pulse=True),
+        NextPageTemplate("portrait"), PageBreak(),
     ])
+    if data.options.assessment is not None:
+        assessment = data.options.assessment
+        average = assessment.average
+        story.extend([
+            section("Home-monitoring assessment"),
+            text(
+                "Patient-selected, descriptive assessment for review by a clinician; not a diagnosis. "
+                "Day 1 is excluded from this assessment only. Existing report statistics are unchanged."
+            ),
+            text(
+                f"Period: {display_date(assessment.start)} to {display_date(assessment.end)} (inclusive). "
+                f"Reviewed: {assessment.reviewed_at.strftime('%d/%m/%Y %H:%M:%S %z')}."
+            ),
+            text(
+                f"Blood pressure average: {average[0]}/{average[1]} mmHg "
+                f"from {len(assessment.included)} included readings." if average is not None else
+                "Blood pressure average: unavailable; no confirmed readings remain after excluding day 1."
+            ),
+            text("Review notes:"),
+        ])
+        story.extend(text(warning) for warning in assessment_warnings(assessment))
+        rows = [
+            (reading.timestamp.strftime("%d/%m/%Y %H:%M:%S"), f"{reading.systolic}/{reading.diastolic}",
+             assessment_session_label(reading), assessment.disposition(reading))
+            for reading in assessment.candidates
+        ]
+        story.extend([
+            section("Assessment readings"),
+            table(("Date and time", "BP (mmHg)", "Assigned session", "Assessment"), rows,
+                  [width * .28, width * .16, width * .29, width * .27]),
+        ])
     if data.options.include_medications:
         story.append(section("Medication register"))
         story.append(text("Patient-entered register as currently saved, including archived entries."))
@@ -300,12 +304,13 @@ def build_report_pdf(data: ReportData, destination):
             if reading.manual:
                 return text("Not recorded (manual entry)")
             items = []
-            if reading.movement == 1 or reading.heartbeat == 1:
+            if ((reading.movement_recorded and reading.movement == 1) or
+                    (reading.heartbeat_recorded and reading.heartbeat == 1)):
                 icons = Table(
                     [[Image(str(arm), width=OBSERVATION_ICON_SIZE, height=OBSERVATION_ICON_SIZE)
-                      if reading.movement == 1 else "",
+                      if reading.movement_recorded and reading.movement == 1 else "",
                       Image(str(heart), width=OBSERVATION_ICON_SIZE, height=OBSERVATION_ICON_SIZE)
-                      if reading.heartbeat == 1 else ""]],
+                      if reading.heartbeat_recorded and reading.heartbeat == 1 else ""]],
                     colWidths=[OBSERVATION_ICON_SIZE + 6, OBSERVATION_ICON_SIZE], hAlign="LEFT",
                 )
                 icons.setStyle(TableStyle([
@@ -315,8 +320,13 @@ def build_report_pdf(data: ReportData, destination):
                     ("BOTTOMPADDING", (0, 0), (-1, -1), 0),
                 ]))
                 items.append(icons)
-            for name, value in (("Movement", reading.movement), ("Heartbeat", reading.heartbeat)):
-                if value not in (0, 1):
+            for name, value, recorded in (
+                ("Movement", reading.movement, reading.movement_recorded),
+                ("Heartbeat", reading.heartbeat, reading.heartbeat_recorded),
+            ):
+                if not recorded:
+                    items.append(text(f"{name} not recorded"))
+                elif value not in (0, 1):
                     items.append(text(f"Unrecognized {name.lower()} flag: {value}"))
             return items if items else ""
 
@@ -330,7 +340,8 @@ def build_report_pdf(data: ReportData, destination):
         rows = []
         for reading in data.readings:
             row = (
-                reading.timestamp.strftime("%d/%m/%Y %H:%M:%S") + ("\nManual entry" if reading.manual else ""),
+                reading.timestamp.strftime("%d/%m/%Y %H:%M:%S") +
+                ("\nManual entry" if reading.manual else "\nCSV import" if reading.imported else ""),
                 str(reading.systolic),
                 str(reading.diastolic), str(reading.pulse),
             )
@@ -340,12 +351,4 @@ def build_report_pdf(data: ReportData, destination):
     else:
         story.append(text("No measurements in this period."))
 
-    def footer(canvas, doc):
-        canvas.setStrokeColor(colors.HexColor("#cadbe5"))
-        canvas.line(48, 30, A4[0] - 48, 30)
-        canvas.setFont(FONT, BODY_FONT_SIZE)
-        canvas.setFillColor(GREY)
-        canvas.drawString(48, 19, "Patient-maintained record | Not a clinical assessment")
-        canvas.drawRightString(A4[0] - 48, 19, f"Page {doc.page}")
-
-    document.build(story, onFirstPage=footer, onLaterPages=footer)
+    document.build(story)

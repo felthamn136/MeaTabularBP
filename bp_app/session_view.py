@@ -5,6 +5,7 @@ import tkinter as tk
 from datetime import date, datetime
 from tkinter import messagebox, ttk
 
+from .branding import create_brand_label
 from .dashboard import round_chart_value
 from .date_picker import format_custom_date
 from .sessions import (
@@ -39,7 +40,7 @@ def session_result(session):
 
 
 class MeasurementSessions(ttk.Frame):
-    def __init__(self, parent, database, open_calendar, parse_date, calendar_icons):
+    def __init__(self, parent, database, open_calendar, parse_date, calendar_icons, brand_image=None):
         super().__init__(parent, padding=8)
         self.database = database
         self.parse_date = parse_date
@@ -51,6 +52,9 @@ class MeasurementSessions(ttk.Frame):
         self.selection_text = tk.StringVar(master=self, value="No session selected.")
         self.status = tk.StringVar(master=self, value="Open Measurement Sessions to load sessions.")
 
+        self.brand_label = create_brand_label(self, brand_image)
+        if self.brand_label is not None:
+            self.brand_label.grid(row=0, column=1, rowspan=3, sticky="ne", padx=(8, 0))
         ttk.Label(self, text="Patient-selected measurement sessions", font=("TkDefaultFont", 11, "bold")).grid(
             row=0, column=0, sticky="w"
         )
@@ -76,7 +80,7 @@ class MeasurementSessions(ttk.Frame):
         self.start_button.pack(side="left")
 
         session_frame = ttk.Frame(self)
-        session_frame.grid(row=3, column=0, sticky="nsew")
+        session_frame.grid(row=3, column=0, columnspan=2, sticky="nsew")
         session_frame.rowconfigure(0, weight=1)
         session_frame.columnconfigure(0, weight=1)
         self.sessions_table = self.make_table(session_frame, (
@@ -96,7 +100,7 @@ class MeasurementSessions(ttk.Frame):
         ttk.Label(session_frame, textvariable=self.selection_text).grid(row=2, column=0, sticky="w", pady=(3, 0))
 
         assignment_frame = ttk.LabelFrame(self, text="Patient-confirmed measurement assignment", padding=5)
-        assignment_frame.grid(row=4, column=0, sticky="nsew", pady=(8, 0))
+        assignment_frame.grid(row=4, column=0, columnspan=2, sticky="nsew", pady=(8, 0))
         assignment_frame.rowconfigure(0, weight=1)
         assignment_frame.columnconfigure(0, weight=1)
         self.readings_table = self.make_table(assignment_frame, (
@@ -113,7 +117,7 @@ class MeasurementSessions(ttk.Frame):
         ttk.Button(actions, text="Refresh Measurements", command=self.refresh).pack(side="left")
 
         summary_frame = ttk.LabelFrame(self, text="Session summaries (descriptive only)", padding=5)
-        summary_frame.grid(row=5, column=0, sticky="nsew", pady=(8, 0))
+        summary_frame.grid(row=5, column=0, columnspan=2, sticky="nsew", pady=(8, 0))
         summary_frame.rowconfigure(0, weight=1)
         summary_frame.columnconfigure(0, weight=1)
         self.summary_table = self.make_table(summary_frame, (
@@ -121,7 +125,7 @@ class MeasurementSessions(ttk.Frame):
             ("status", "Status", 100), ("count", "Readings", 75), ("result", "Result", 300),
         ), "browse")
         ttk.Button(summary_frame, text="Refresh Summaries", command=self.refresh).grid(row=1, column=0, sticky="w", pady=(4, 0))
-        ttk.Label(self, textvariable=self.status).grid(row=6, column=0, sticky="w", pady=(4, 0))
+        ttk.Label(self, textvariable=self.status).grid(row=6, column=0, columnspan=2, sticky="w", pady=(4, 0))
         self.columnconfigure(0, weight=1)
         self.rowconfigure(3, weight=2, minsize=95)
         self.rowconfigure(4, weight=2, minsize=95)

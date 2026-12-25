@@ -11,6 +11,7 @@ from datetime import date
 from pathlib import Path
 from unittest.mock import patch
 
+from bp_app.device_connection import DeviceSelection, DiscoveredDevice, load_device_selection, save_device_selection
 from bp_app.display import ReadingDisplay, describe_transfer_error
 from bp_app.storage import archive_readings, load_archive
 from bp_app.sync_log import sync_log_path
@@ -27,6 +28,8 @@ class SyncDialogTests(unittest.TestCase):
         self.root.attributes("-alpha", 0.0)
         self.addCleanup(self.root.destroy)
         self.app = ReadingDisplay(self.root, self.data, self.data, self.database)
+        self.assertEqual(self.app.address.get(), "")
+        self.app.address.set("11:22:33:44:55:66")
         self.root.geometry("1000x700+100+100")
         self.root.update()
 
@@ -42,6 +45,113 @@ class SyncDialogTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertFalse(self.app.busy, "Transfer did not finish")
         self.root.update()
+
+    def test_transfer_requires_monitor_address(self):
+        self.app.address.set("")
+        with (
+            patch("bp_app.display.ReadingDisplay.show_sync_error") as error,
+            patch("bp_app.service.download_readings") as download,
+        ):
+            self.app.start_download()
+        error.assert_called_once()
+        download.assert_not_called()
+        self.assertFalse(self.database.exists())
+
+    def test_scan_select_connect_save_and_reopen(self):
+        transfer = next(tab for tab in self.app.tabs.tabs() if self.app.tabs.tab(tab, "text") == "Device Settings")
+        self.app.tabs.select(transfer)
+        self.root.update()
+        found = (
+            DiscoveredDevice("11:22:33:44:55:66", "My monitor"),
+            DiscoveredDevice("AA:BB:CC:DD:EE:FF", "Another device"),
+        )
+        reading = (f"{date.today().isoformat()} 09:00:00", 120, 80, 65, 0, 0)
+        with patch("bp_app.display.scan_bluetooth_devices", return_value=found):
+            self.app.scan_button.invoke()
+            self.wait_for_transfer()
+        self.assertEqual(len(self.app.nearby_dropdown.cget("values")), 2)
+        self.app.nearby_dropdown.current(0)
+        self.app.select_discovered_device()
+        self.app.model_label.set(next(
+            label for label, model in self.app.model_labels.items() if model == "HEM-7155T"
+        ))
+        self.assertEqual(self.app.device_name.get(), "My monitor")
+        self.assertEqual(self.app.address.get(), "11:22:33:44:55:66")
+        self.assertFalse(self.app.device_selection_path.exists())
+        with patch("bp_app.service.download_readings", return_value=[reading]) as download:
+            self.app.download_button.invoke()
+            self.wait_for_transfer()
+        self.assertEqual(download.call_args.args[2:], ("11:22:33:44:55:66", "HEM-7155T"))
+        selection = DeviceSelection("HEM-7155T", "11:22:33:44:55:66", "My monitor")
+        self.assertEqual(load_device_selection(self.app.device_selection_path), (True, selection))
+        self.assertEqual(load_archive(self.database), [reading])
+
+        other_root = tk.Tk()
+        other_root.withdraw()
+        self.addCleanup(other_root.destroy)
+        other = ReadingDisplay(other_root, self.data, self.data, self.database)
+        self.assertEqual(other.address.get(), selection.address)
+        self.assertEqual(other.device_name.get(), selection.name)
+        self.assertEqual(other.model_labels[other.model_label.get()], selection.model)
+        other.address.set("22:33:44:55:66:77")
+        self.assertEqual(other.device_name.get(), "")
+        with patch("bp_app.display.messagebox.askyesno", return_value=True):
+            other.forget_device()
+        self.assertEqual(load_device_selection(other.device_selection_path), (True, None))
+        self.assertEqual(other.address.get(), "")
+
+    def test_scan_failure_is_visible_and_controls_recover(self):
+        with (
+            patch("bp_app.display.scan_bluetooth_devices", side_effect=RuntimeError("Bluetooth unavailable")),
+            patch("bp_app.display.messagebox.showerror") as error,
+        ):
+            self.app.scan_button.invoke()
+            self.wait_for_transfer()
+        error.assert_called_once()
+        self.assertIn("failed", self.app.device_status.get())
+        self.assertTrue(self.app.scan_button.instate(["!disabled"]))
+        self.assertTrue(self.app.download_button.instate(["!disabled"]))
+
+    def test_failed_connection_preserves_previously_saved_device(self):
+        previous = DeviceSelection("HEM-7600T", "11:22:33:44:55:66", "Previous monitor")
+        save_device_selection(self.app.device_selection_path, previous)
+        self.app.address.set("22:33:44:55:66:77")
+        with patch("bp_app.service.download_readings", side_effect=RuntimeError("Monitor unavailable")):
+            self.app.download_button.invoke()
+            self.wait_for_transfer()
+        self.assertEqual(load_device_selection(self.app.device_selection_path), (True, previous))
+        self.assertIsNotNone(self.app.sync_error_dialog)
+
+    def test_device_save_failure_reports_that_readings_were_saved(self):
+        reading = (f"{date.today().isoformat()} 09:00:00", 120, 80, 65, 0, 0)
+        with (
+            patch("bp_app.service.download_readings", return_value=[reading]),
+            patch("bp_app.display.save_device_selection", side_effect=OSError("storage unavailable")),
+            patch("bp_app.display.messagebox.showerror") as error,
+        ):
+            self.app.download_button.invoke()
+            self.wait_for_transfer()
+        self.assertEqual(load_archive(self.database), [reading])
+        self.assertIn("could not be saved", self.app.device_status.get())
+        error.assert_called_once()
+        self.assertIn("readings were saved", error.call_args.args[1])
+
+    def test_transfers_use_separate_folders(self):
+        folders = []
+
+        def download(_source, data_folder, _address, _model):
+            folders.append(data_folder)
+            self.assertFalse((data_folder / "user1.csv").exists())
+            return [(f"{date.today().isoformat()} 09:00:00", 120, 80, 65, 0, 0)]
+
+        with patch("bp_app.service.download_readings", side_effect=download):
+            self.app.start_download()
+            self.wait_for_transfer()
+            self.app.start_download()
+            self.wait_for_transfer()
+        self.assertEqual(len(folders), 2)
+        self.assertNotEqual(folders[0], folders[1])
+        self.assertTrue(all(folder.parent == self.data for folder in folders))
 
     def test_dashboard_opens_one_centered_dialog_without_starting_transfer(self):
         with patch("bp_app.service.download_readings") as download:
@@ -187,7 +297,7 @@ class SyncDialogTests(unittest.TestCase):
         ):
             dialog = self.open_dialog()
             dialog.start_button.invoke()
-        self.assertIn("Device Transfer", self.app.sync_error_dialog.message)
+        self.assertIn("Device Settings", self.app.sync_error_dialog.message)
         self.assertFalse(self.app.busy)
         self.assertFalse(dialog.in_progress)
         download.assert_not_called()
@@ -309,7 +419,7 @@ class SyncDialogTests(unittest.TestCase):
         self.assertEqual((entry["stage"], entry["error_type"]), ("configuration", "ValueError"))
 
     def test_device_transfer_tab_failure_also_opens_centered_error(self):
-        transfer = next(tab for tab in self.app.tabs.tabs() if self.app.tabs.tab(tab, "text") == "Device Transfer")
+        transfer = next(tab for tab in self.app.tabs.tabs() if self.app.tabs.tab(tab, "text") == "Device Settings")
         self.app.tabs.select(transfer)
         self.root.update()
         with patch("bp_app.service.download_readings", side_effect=subprocess.TimeoutExpired("worker", 90)):
@@ -346,6 +456,24 @@ class SyncDialogTests(unittest.TestCase):
         self.assertIn("1 conflicting timestamp(s) were skipped", dialog.status.get())
         warning.assert_called_once()
         self.assertEqual(load_archive(self.database), [original])
+
+    def test_transfer_warns_about_invalid_values_without_changing_them(self):
+        reading = (f"{date.today().isoformat()} 09:00:00", 80, 100, 0, 0, 0)
+        with (
+            patch("bp_app.service.download_readings", return_value=[reading]),
+            patch("bp_app.display.messagebox.showwarning") as warning,
+        ):
+            dialog = self.open_dialog()
+            dialog.start_button.invoke()
+            self.wait_for_transfer()
+        warning.assert_called_once()
+        self.assertIn("1 saved measurement", warning.call_args.args[1])
+        self.assertIn("not a diagnosis", dialog.status.get())
+        self.assertEqual(load_archive(self.database), [reading])
+        self.app.table.selection_set(self.app.table.get_children()[0])
+        self.app.show_selected_reading(None)
+        self.assertIn("zero or negative", self.app.selected_details.get())
+        self.assertIn("Systolic is not greater", self.app.selected_details.get())
 
     def test_unsaved_note_defers_history_refresh_but_reports_success(self):
         first = (f"{date.today().isoformat()} 08:00:00", 120, 80, 65, 0, 0)

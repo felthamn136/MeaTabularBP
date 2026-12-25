@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Optional
 
 from .date_picker import format_custom_date
-from .schema import connect_database, initialize_database
+from .schema import connect_database, database_available, initialize_database
 
 
 class PersonalDetailsConflictError(RuntimeError):
@@ -79,7 +79,7 @@ def parse_personal_details(values):
 
 
 def load_personal_details(database: Path) -> PersonalDetailsSnapshot:
-    if not database.exists():
+    if not database_available(database):
         return PersonalDetailsSnapshot(None, None)
     initialize_database(database)
     with closing(connect_database(database, read_only=True)) as connection:

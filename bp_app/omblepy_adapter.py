@@ -6,6 +6,7 @@ import subprocess
 import sys
 from pathlib import Path
 
+from .device_connection import DEFAULT_MODEL, DEVICE_MODELS
 from .readings import FIELDS
 
 
@@ -27,7 +28,9 @@ def load_readings(path):
     return rows
 
 
-def download_readings(folder, data_folder, address):
+def download_readings(folder, data_folder, address, model=DEFAULT_MODEL):
+    if model not in DEVICE_MODELS:
+        raise ValueError("Select an Omblepy-supported monitor model.")
     script = folder / "omblepy.py"
     if not script.is_file():
         raise FileNotFoundError(f"Omblepy script not found: {script}")
@@ -47,7 +50,7 @@ def download_readings(folder, data_folder, address):
     else:
         command = [sys.executable, "-u", str(script)]
         creationflags = 0
-    command.extend(["-d", "HEM-7600T", "-m", address])
+    command.extend(["-d", model, "-m", address])
     result = subprocess.run(
         command,
         cwd=data_folder,

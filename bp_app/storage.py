@@ -3,25 +3,43 @@
 from contextlib import closing
 
 from .readings import normalize_reading
-from .schema import connect_database, initialize_database
+from .schema import connect_database, database_available, initialize_database
 
 
 def stored_readings(connection):
     return connection.execute(
         """SELECT r.datetime, r.sys, r.dia, r.bpm,
-                  CASE WHEN m.reading_id IS NOT NULL THEN '' ELSE r.mov END,
-                  CASE WHEN m.reading_id IS NOT NULL THEN '' ELSE r.ihb END
+                  CASE WHEN m.reading_id IS NOT NULL OR i.movement_recorded = 0 THEN '' ELSE r.mov END,
+                  CASE WHEN m.reading_id IS NOT NULL OR i.heartbeat_recorded = 0 THEN '' ELSE r.ihb END
            FROM readings r LEFT JOIN manual_readings m ON m.reading_id = r.reading_id
+           LEFT JOIN imported_readings i ON i.reading_id = r.reading_id
            ORDER BY r.datetime"""
     ).fetchall()
 
 
 def load_archive(path):
-    if not path.exists():
+    if not database_available(path):
         return []
     initialize_database(path)
     with closing(connect_database(path, read_only=True)) as connection:
         return stored_readings(connection)
+
+
+def reading_source(path, timestamp):
+    with closing(connect_database(path, read_only=True)) as connection:
+        row = connection.execute(
+            """SELECT CASE WHEN m.reading_id IS NOT NULL THEN 'manual'
+                           WHEN i.reading_id IS NOT NULL THEN 'csv'
+                           ELSE 'device' END
+               FROM readings r
+               LEFT JOIN manual_readings m ON m.reading_id = r.reading_id
+               LEFT JOIN imported_readings i ON i.reading_id = r.reading_id
+               WHERE r.datetime = ?""",
+            (timestamp,),
+        ).fetchone()
+    if row is None:
+        raise ValueError("The selected reading no longer exists.")
+    return row[0]
 
 
 def archive_readings(path, rows):

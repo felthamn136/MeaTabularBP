@@ -5,6 +5,8 @@ from datetime import date
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from .appearance import apply_current_appearance
+
 
 def format_custom_date(value):
     return f"{value.day:02d}/{value.month:02d}/{value.year:04d}"
@@ -47,6 +49,7 @@ class DatePicker:
         self.show_month()
         self.cancel_button = ttk.Button(self.window, text="Cancel", command=self.window.destroy)
         self.cancel_button.pack(pady=(0, 8))
+        apply_current_appearance(self.window)
         self.window.grab_set()
 
     def show_month(self, _event=None):

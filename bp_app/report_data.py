@@ -3,10 +3,12 @@
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from typing import Optional
 
 from .gp_details import GPDetails, validate_gp_details
+from .dashboard import CHART_DISPLAY_MODES, CHART_PALETTES, DEFAULT_LINE_STYLE, LINE_STYLES
+from .home_assessment import HomeAssessment, validate_report_assessment
 from .medications import (
     EventInput, Medication, MedicationInput, MedicationEvent, validate_event, validate_medication,
 )
@@ -23,9 +25,41 @@ class ReportOptions:
     include_events: bool
     include_notes: bool
     include_observations: bool
+    chart_period: str = "Custom"
+    palette: str = "Normal Vision"
+    line_style: str = DEFAULT_LINE_STYLE
+    chart_display: str = "Individual Measurements"
+    assessment: Optional[HomeAssessment] = None
 
     def contains(self, day):
-        return self.start is None or self.start <= day <= self.end
+        return self.start is not None and self.end is not None and self.start <= day <= self.end
+
+
+def earliest_report_date(end):
+    if end.year == 1:
+        return date.min
+    try:
+        previous = end.replace(year=end.year - 1)
+    except ValueError:
+        previous = end.replace(year=end.year - 1, day=28)
+    return previous + timedelta(days=1)
+
+
+def validate_report_options(options):
+    if options.start is None or options.end is None or options.start > options.end:
+        raise ValueError("Choose a valid reporting period.")
+    if options.start < earliest_report_date(options.end):
+        raise ValueError("The reporting period cannot exceed one year.")
+    if options.chart_period not in ("24 Hrs", "7 Days", "30 Days", "Custom"):
+        raise ValueError("Choose a valid chart period.")
+    if options.chart_period != "Custom":
+        days = {"24 Hrs": 1, "7 Days": 7, "30 Days": 30}[options.chart_period]
+        if (options.end - options.start).days != days - 1:
+            raise ValueError("The chart period does not match the reporting dates.")
+    if options.palette not in CHART_PALETTES or options.line_style not in LINE_STYLES:
+        raise ValueError("Choose a valid chart accessibility and line style.")
+    if options.chart_display not in CHART_DISPLAY_MODES:
+        raise ValueError("Choose a valid chart display.")
 
 
 @dataclass(frozen=True)
@@ -39,6 +73,9 @@ class ReportReading:
     session_id: Optional[int]
     note: str
     manual: bool = False
+    imported: bool = False
+    movement_recorded: bool = True
+    heartbeat_recorded: bool = True
 
 
 @dataclass(frozen=True)
@@ -70,10 +107,7 @@ class ReportData:
 
 
 def load_report_data(database, options: ReportOptions):
-    if (options.start is None) != (options.end is None) or (
-        options.start is not None and options.start > options.end
-    ):
-        raise ValueError("Choose a valid reporting period.")
+    validate_report_options(options)
     if not database.is_file():
         raise ValueError("Save the patient's personal details in Settings before generating a report.")
     initialize_database(database)
@@ -100,17 +134,21 @@ def load_report_data(database, options: ReportOptions):
         target_row = connection.execute(
             "SELECT systolic_lower, systolic_upper, diastolic_lower, diastolic_upper FROM personal_targets WHERE id = 1"
         ).fetchone()
-        targets = Targets(*target_row) if target_row is not None else None
-        if targets is not None:
-            validate_targets(targets)
+        if target_row is None:
+            raise ValueError("Save your systolic and diastolic ranges in Settings before generating a report.")
+        targets = Targets(*target_row)
+        validate_targets(targets)
 
         note_field = "COALESCE(n.note_text, '')" if options.include_notes else "''"
         note_join = "LEFT JOIN measurement_notes n ON n.reading_id = r.reading_id" if options.include_notes else ""
         reading_rows = connection.execute(
             f"""SELECT r.datetime, r.sys, r.dia, r.bpm, r.mov, r.ihb, sr.session_id, {note_field},
-                       CASE WHEN m.reading_id IS NOT NULL THEN 1 ELSE 0 END
+                       CASE WHEN m.reading_id IS NOT NULL THEN 1 ELSE 0 END,
+                       CASE WHEN i.reading_id IS NOT NULL THEN 1 ELSE 0 END,
+                       COALESCE(i.movement_recorded, 1), COALESCE(i.heartbeat_recorded, 1)
                 FROM readings r LEFT JOIN session_readings sr ON sr.reading_id = r.reading_id
                 LEFT JOIN manual_readings m ON m.reading_id = r.reading_id
+                LEFT JOIN imported_readings i ON i.reading_id = r.reading_id
                 {note_join} ORDER BY r.datetime, r.reading_id"""
         ).fetchall()
         session_rows = connection.execute(
@@ -130,7 +168,8 @@ def load_report_data(database, options: ReportOptions):
             ).fetchall()
 
     readings = []
-    for timestamp, systolic, diastolic, pulse, movement, heartbeat, session_id, note, manual in reading_rows:
+    for (timestamp, systolic, diastolic, pulse, movement, heartbeat, session_id, note, manual,
+         imported, movement_recorded, heartbeat_recorded) in reading_rows:
         try:
             parsed = datetime.strptime(timestamp, "%Y-%m-%d %H:%M:%S")
         except (TypeError, ValueError) as exc:
@@ -144,6 +183,7 @@ def load_report_data(database, options: ReportOptions):
         if options.contains(parsed.date()):
             readings.append(ReportReading(
                 parsed, systolic, diastolic, pulse, movement, heartbeat, session_id, note, bool(manual),
+                bool(imported), bool(movement_recorded), bool(heartbeat_recorded),
             ))
 
     readings_by_session = {}
@@ -183,7 +223,10 @@ def load_report_data(database, options: ReportOptions):
             raise sqlite3.IntegrityError("A medication event refers to a missing medication.")
         if options.contains(date.fromisoformat(event.event_date)):
             events.append(ReportEvent(event, by_id[event.medication_id].name))
-    return ReportData(
+    report = ReportData(
         options, datetime.now().astimezone(), patient, gp, targets, tuple(readings), tuple(sessions),
         medications if options.include_medications else (), tuple(events),
     )
+    if options.assessment is not None:
+        validate_report_assessment(options.assessment, report)
+    return report

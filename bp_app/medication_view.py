@@ -5,6 +5,8 @@ import tkinter as tk
 from datetime import date
 from tkinter import messagebox, ttk
 
+from .branding import create_brand_label
+
 from .date_picker import format_custom_date
 from .medications import (
     EventInput, MedicationConflictError, MedicationInput, REPORTED_STATUSES,
@@ -177,7 +179,7 @@ class EventDialog(tk.Toplevel):
 
 
 class MedicationRegister(ttk.Frame):
-    def __init__(self, parent, database, parse_date, center_window):
+    def __init__(self, parent, database, parse_date, center_window, brand_image=None):
         super().__init__(parent, padding=8)
         self.database = database
         self.parse_date = parse_date
@@ -190,6 +192,9 @@ class MedicationRegister(ttk.Frame):
         self.rowconfigure(0, weight=1, minsize=160)
         self.rowconfigure(1, weight=1, minsize=160)
 
+        self.brand_label = create_brand_label(self, brand_image)
+        if self.brand_label is not None:
+            self.brand_label.grid(row=0, column=1, sticky="ne", padx=(8, 0))
         register = ttk.LabelFrame(self, text="Patient-entered medication register", padding=8)
         register.grid(row=0, column=0, sticky="nsew", pady=(0, 8))
         register.columnconfigure(0, weight=1)
@@ -212,7 +217,7 @@ class MedicationRegister(ttk.Frame):
         ttk.Button(actions, text="Refresh", command=self.refresh).pack(side="left")
 
         events = ttk.LabelFrame(self, text="Patient-reported medication events", padding=8)
-        events.grid(row=1, column=0, sticky="nsew")
+        events.grid(row=1, column=0, columnspan=2, sticky="nsew")
         events.columnconfigure(0, weight=1)
         events.rowconfigure(1, weight=1)
         ttk.Label(
@@ -229,7 +234,7 @@ class MedicationRegister(ttk.Frame):
         self.edit_event_button = ttk.Button(actions, text="Edit selected event", command=self.edit_event)
         self.edit_event_button.pack(side="left", padx=(0, 8))
         ttk.Button(actions, text="Refresh events", command=self.refresh).pack(side="left")
-        ttk.Label(self, textvariable=self.status).grid(row=2, column=0, sticky="w", pady=(4, 0))
+        ttk.Label(self, textvariable=self.status).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
 
     @staticmethod
     def make_table(parent, columns):

@@ -1,1 +1,2 @@
 reportlab>=4,<6
+Pillow>=10,<14

@@ -1,4 +1,7 @@
 import gc
+import re
+import subprocess
+import sys
 import tempfile
 import tkinter as tk
 import unittest
@@ -10,20 +13,25 @@ from types import SimpleNamespace
 from unittest.mock import MagicMock, patch
 
 from reportlab.platypus import Image, Paragraph, Table
-from reportlab.pdfbase import pdfmetrics
+from reportlab.lib import colors
 
-from bp_app.display import center_window, create_calendar_icon, parse_custom_date
+from bp_app.display import ReadingDisplay, center_window, create_calendar_icon, parse_custom_date
+from bp_app.csv_import import ImportReading, ImportRow, save_import
 from bp_app.gp_details import GPDetails, GPDetailsSnapshot, save_gp_details
+from bp_app.home_assessment import build_assessment, load_assessment_readings
 from bp_app.medications import EventInput, MedicationInput, load_medication_workspace, save_medication, save_medication_event
 from bp_app.manual_entry import ManualMeasurement, save_manual_measurements
 from bp_app.notes import load_note, save_note
 from bp_app.personal_details import PersonalDetails, PersonalDetailsSnapshot, save_personal_details
-from bp_app.report_data import ReportEvent, ReportOptions, load_report_data
-from bp_app.report_pdf import BODY_FONT_SIZE, FONT, ReadingChart, build_report_pdf, register_report_fonts, rounded_average
+from bp_app.preview_files import PreviewLease, cleanup_abandoned_previews, preview_root
+from bp_app.report_chart import report_chart_data
+from bp_app.report_data import ReportEvent, ReportOptions, earliest_report_date, load_report_data
+from bp_app.report_pdf import ReadingChart, build_report_pdf, register_report_fonts, rounded_average
 from bp_app.report_view import ReportDialog
 from bp_app.schema import connect_database
 from bp_app.sessions import assign_readings, create_session
 from bp_app.storage import archive_readings
+from bp_app.targets import Targets, load_targets, save_targets
 
 
 PATIENT = PersonalDetails("Example Patient", "1980-01-02", "1 Example Street", "", "Exampletown", "", "AA1 1AA", "01234", "", "123", "")
@@ -41,6 +49,7 @@ class ReportTests(unittest.TestCase):
     def populate(self):
         save_personal_details(self.database, PersonalDetailsSnapshot(None, None), PATIENT)
         save_gp_details(self.database, GPDetailsSnapshot(None, None), GP)
+        save_targets(self.database, load_targets(self.database), Targets(100, 140, 60, 90))
         archive_readings(self.database, [
             ("2025-12-31 23:59:59", "119", "70", "60", "0", "0"),
             ("2026-01-01 00:00:00", "120", "71", "61", "0", "1"),
@@ -56,6 +65,83 @@ class ReportTests(unittest.TestCase):
         save_medication_event(self.database, medication, EventInput("2026-01-02", "unsure", "", "Sensitive event note"))
         medication = load_medication_workspace(self.database)[0][0]
         save_medication_event(self.database, medication, EventInput("2026-01-03", "taken", "", "Outside period"))
+
+    def test_abandoned_previews_are_cleaned_without_touching_live_or_unrelated_files(self):
+        script = (
+            "import os,sys; from pathlib import Path; "
+            "from bp_app.preview_files import PreviewLease; "
+            "lease=PreviewLease(Path(sys.argv[1])); "
+            "lease.create().write_bytes(b'synthetic preview'); os._exit(23)"
+        )
+        child = subprocess.run([sys.executable, "-c", script, str(self.database)], check=False)
+        self.assertEqual(child.returncode, 23)
+        root = preview_root(self.database)
+        abandoned = next(root.iterdir())
+        self.assertEqual(len(list(abandoned.glob("report-*.pdf"))), 1)
+        live = PreviewLease(self.database)
+        live_file = live.create()
+        live_file.write_bytes(b"live preview")
+        unrelated = root / "unrelated.pdf"
+        unrelated.write_bytes(b"do not remove")
+        try:
+            self.assertEqual(cleanup_abandoned_previews(self.database), [])
+            self.assertFalse(abandoned.exists())
+            self.assertEqual(live_file.read_bytes(), b"live preview")
+            self.assertEqual(unrelated.read_bytes(), b"do not remove")
+        finally:
+            self.assertEqual(live.close(), [])
+
+    def test_failed_abandoned_preview_cleanup_is_reported_and_can_be_retried(self):
+        lease = PreviewLease(self.database)
+        preview = lease.create()
+        preview.write_bytes(b"synthetic preview")
+        lease.connection.close()
+        with patch("bp_app.preview_files._remove_previews", return_value=["preview is locked"]):
+            self.assertEqual(cleanup_abandoned_previews(self.database), ["preview is locked"])
+        self.assertTrue(preview.exists())
+        self.assertEqual(cleanup_abandoned_previews(self.database), [])
+        self.assertFalse(preview.exists())
+
+    def test_preview_in_another_running_process_is_not_removed(self):
+        script = (
+            "import sys; from pathlib import Path; "
+            "from bp_app.preview_files import PreviewLease; "
+            "lease=PreviewLease(Path(sys.argv[1])); preview=lease.create(); "
+            "preview.write_bytes(b'active'); print(preview,flush=True); "
+            "input(); sys.exit(bool(lease.close()))"
+        )
+        child = subprocess.Popen(
+            [sys.executable, "-c", script, str(self.database)],
+            stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+        )
+        try:
+            path = Path(child.stdout.readline().strip())
+            self.assertTrue(path.is_file())
+            self.assertEqual(cleanup_abandoned_previews(self.database), [])
+            self.assertEqual(path.read_bytes(), b"active")
+        finally:
+            _, errors = child.communicate(input="\n", timeout=15)
+        self.assertEqual(child.returncode, 0, errors)
+        self.assertFalse(path.exists())
+
+    def test_incomplete_lease_does_not_silently_leave_a_preview(self):
+        lease = PreviewLease(self.database)
+        preview = lease.create()
+        preview.write_bytes(b"synthetic preview")
+        lease.connection.close()
+        (lease.directory / "ready").unlink()
+        failures = cleanup_abandoned_previews(self.database)
+        self.assertIn("preview lease is incomplete", failures[0])
+        self.assertTrue(preview.exists())
+
+    def test_preview_removed_by_another_cleanup_does_not_raise(self):
+        lease = PreviewLease(self.database)
+        preview = lease.create()
+        lease.connection.close()
+        with patch("bp_app.preview_files._is_reparse_point", side_effect=[False, FileNotFoundError()]):
+            self.assertEqual(cleanup_abandoned_previews(self.database), [])
+        self.assertTrue(preview.exists())
+        self.assertEqual(cleanup_abandoned_previews(self.database), [])
 
     def test_requires_valid_patient_identity(self):
         with self.assertRaisesRegex(ValueError, "personal details"):
@@ -85,6 +171,90 @@ class ReportTests(unittest.TestCase):
         self.assertEqual(events_only.events[0].medication_name, "Example drug")
         with self.assertRaises(ValueError):
             load_report_data(self.database, replace(OPTIONS, start=date(2026, 1, 3)))
+
+    def test_assessment_is_separate_and_requires_matching_report_snapshot(self):
+        self.populate()
+        readings = load_assessment_readings(self.database, OPTIONS.start, OPTIONS.end)
+        assessment = build_assessment(OPTIONS.start, OPTIONS.end, readings, [r.timestamp for r in readings])
+        options = replace(OPTIONS, assessment=assessment)
+        data = load_report_data(self.database, options)
+        self.assertEqual(assessment.average, (121, 72))
+        with patch("bp_app.report_pdf.BaseDocTemplate.build") as build:
+            build_report_pdf(data, Path(self.folder.name) / "unused.pdf")
+        story = build.call_args.args[0]
+        self.assertTrue(any(
+            isinstance(item, Paragraph) and "Home-monitoring assessment" in item.getPlainText() for item in story
+        ))
+        assessment_table = next(
+            item for item in story if isinstance(item, Table)
+            and len(item._cellvalues[0]) == 4 and item._cellvalues[0][-1].getPlainText() == "Assessment"
+        )
+        self.assertEqual([row[-1].getPlainText() for row in assessment_table._cellvalues[1:]],
+                         ["Excluded: day 1", "Included"])
+        output = Path(self.folder.name) / "assessment.pdf"
+        build_report_pdf(data, output)
+        self.assertTrue(output.read_bytes().startswith(b"%PDF-"))
+        with self.assertRaisesRegex(ValueError, "complete assessment period"):
+            load_report_data(self.database, replace(options, start=date(2026, 1, 2)))
+        archive_readings(self.database, [("2026-01-02 12:00:00", 125, 75, 65, 0, 0)])
+        with self.assertRaisesRegex(ValueError, "changed since assessment review"):
+            load_report_data(self.database, options)
+        self.assertEqual(len(load_report_data(self.database, OPTIONS).readings), 3)
+
+    def test_assessment_report_option_is_reviewed_and_invalidates_preview(self):
+        self.populate()
+        readings = load_assessment_readings(self.database, OPTIONS.start, OPTIONS.end)
+        assessment = build_assessment(OPTIONS.start, OPTIONS.end, readings, [r.timestamp for r in readings])
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        icons = (create_calendar_icon(root, "#315d8a"), create_calendar_icon(root, "#999999"))
+        dialog = ReportDialog(root, self.database, parse_custom_date, center_window, icons, assessment=assessment)
+        self.assertEqual(dialog.period.get(), "Custom")
+        self.assertIs(dialog.selected_options().assessment, assessment)
+        with patch("bp_app.report_view.os.startfile"):
+            dialog.preview()
+        self.assertIsNotNone(dialog.preview_bytes)
+        dialog.include_assessment.set(False)
+        self.assertIsNone(dialog.preview_bytes)
+        self.assertIsNone(dialog.selected_options().assessment)
+        self.assertTrue(dialog.close())
+
+    def test_dashboard_assessment_to_report_uses_reviewed_data(self):
+        self.populate()
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        app = ReadingDisplay(root, Path(self.folder.name), Path(self.folder.name), self.database)
+        app.dashboard.assessment_button.invoke()
+        assessment_dialog = app.assessment_dialog
+        assessment_dialog.start.set("01/01/2026")
+        assessment_dialog.end.set("02/01/2026")
+        assessment_dialog.load_period()
+        with patch("bp_app.home_assessment_view.messagebox.askyesno", return_value=True):
+            assessment_dialog.confirm_all()
+        assessment_dialog.calculate()
+        assessment_dialog.report()
+        report_dialog = app.report_dialog
+        self.assertIs(report_dialog.selected_options().assessment, assessment_dialog.assessment)
+        with patch("bp_app.report_view.os.startfile"):
+            report_dialog.preview()
+        self.assertIsNotNone(report_dialog.preview_bytes)
+
+        session = create_session(self.database, "2026-01-02", "morning")
+        assign_readings(self.database, session, ("2026-01-02 23:59:59",))
+        with patch("bp_app.report_view.messagebox.showerror") as error:
+            report_dialog.preview()
+        error.assert_called_once()
+        self.assertIn("changed since assessment review", error.call_args.args[1])
+        self.assertIsNone(report_dialog.preview_bytes)
+        report_dialog.include_assessment.set(False)
+        with patch("bp_app.report_view.os.startfile"):
+            report_dialog.preview()
+        self.assertIsNotNone(report_dialog.preview_bytes)
+        self.assertTrue(report_dialog.close())
+        self.assertIs(root.grab_current(), assessment_dialog)
+        assessment_dialog.close()
 
     def test_patient_and_gp_details_are_read_from_one_snapshot(self):
         self.populate()
@@ -124,7 +294,7 @@ class ReportTests(unittest.TestCase):
         )
 
         def history_table(report):
-            with patch("bp_app.report_pdf.SimpleDocTemplate.build") as build:
+            with patch("bp_app.report_pdf.BaseDocTemplate.build") as build:
                 build_report_pdf(report, Path(self.folder.name) / "unused.pdf")
             return next(
                 item for item in build.call_args.args[0]
@@ -150,7 +320,7 @@ class ReportTests(unittest.TestCase):
         excluded = history_table(replace(data, readings=readings, options=replace(OPTIONS, include_notes=False)))
         self.assertTrue(all(not row[5].getPlainText() for row in excluded._cellvalues[1:]))
 
-        with patch("bp_app.report_pdf.SimpleDocTemplate.build") as build:
+        with patch("bp_app.report_pdf.BaseDocTemplate.build") as build:
             build_report_pdf(
                 replace(data, readings=readings, options=replace(OPTIONS, include_observations=False)),
                 Path(self.folder.name) / "unused.pdf",
@@ -193,7 +363,7 @@ class ReportTests(unittest.TestCase):
         for include in (True, False):
             with self.subTest(include_observations=include):
                 options = replace(OPTIONS, include_observations=include)
-                with patch("bp_app.report_pdf.SimpleDocTemplate.build") as build:
+                with patch("bp_app.report_pdf.BaseDocTemplate.build") as build:
                     build_report_pdf(replace(data, options=options), Path(self.folder.name) / "unused.pdf")
                 history = next(
                     item for item in build.call_args.args[0]
@@ -209,55 +379,179 @@ class ReportTests(unittest.TestCase):
                 build_report_pdf(replace(data, options=options), output)
                 self.assertTrue(output.read_bytes().startswith(b"%PDF-"))
 
+    def test_csv_import_provenance_and_missing_observations_in_report(self):
+        self.populate()
+        save_import(self.database, [
+            ImportRow(2, ImportReading(ManualMeasurement(datetime(2026, 1, 1, 10), 125, 82, 67),
+                                      None, 1, "Imported note")),
+        ])
+        data = load_report_data(self.database, OPTIONS)
+        reading = data.readings[1]
+        self.assertTrue(reading.imported)
+        self.assertFalse(reading.manual)
+        self.assertFalse(reading.movement_recorded)
+        self.assertTrue(reading.heartbeat_recorded)
+        self.assertEqual(reading.note, "Imported note")
+        with patch("bp_app.report_pdf.BaseDocTemplate.build") as build:
+            build_report_pdf(data, Path(self.folder.name) / "unused.pdf")
+        history = next(
+            item for item in build.call_args.args[0]
+            if isinstance(item, Table) and len(item._cellvalues[0]) == 6
+            and item._cellvalues[0][-1].getPlainText() == "Measurement notes"
+        )
+        row = history._cellvalues[2]
+        self.assertIn("CSV import", row[0].getPlainText())
+        self.assertTrue(any(isinstance(item, Paragraph) and "Movement not recorded" in item.getPlainText()
+                            for item in row[4]))
+        output = Path(self.folder.name) / "import.pdf"
+        build_report_pdf(data, output)
+        self.assertTrue(output.read_bytes().startswith(b"%PDF-"))
+
     def test_report_chart_uses_full_selected_period_and_readable_axes(self):
         self.populate()
         data = load_report_data(self.database, OPTIONS)
         register_report_fonts()
         readings = (
-            replace(data.readings[0], timestamp=datetime(2026, 1, 1, 3)),
-            replace(data.readings[1], timestamp=datetime(2026, 1, 1, 21)),
+            replace(data.readings[0], timestamp=datetime(2026, 1, 1, 3), systolic=110, diastolic=70, pulse=60),
+            replace(data.readings[1], timestamp=datetime(2026, 1, 1, 21), systolic=130, diastolic=80, pulse=80),
         )
-        chart = ReadingChart(readings, start=date(2026, 1, 1), end=date(2026, 1, 1))
+        options = replace(OPTIONS, end=date(2026, 1, 1), chart_period="24 Hrs", palette="Protanopia")
+        daily = replace(data, readings=readings, options=options)
+        chart = ReadingChart(daily)
         chart.canv = MagicMock()
         chart.draw()
-        labels = [call.args[2] for call in chart.canv.drawCentredString.call_args_list]
-        self.assertEqual(labels, ["00:00", "04:00", "08:00", "12:00", "16:00", "20:00", "24:00", "Time"])
-        circles = [call.args for call in chart.canv.circle.call_args_list]
-        first, second = circles[:2]
-        left, _, right, _ = chart.canv.line.call_args_list[0].args
-        self.assertAlmostEqual(second[0] - first[0], (right - left) * 18 / 24, places=4)
-        scale_labels = [call.args[2] for call in chart.canv.drawRightString.call_args_list]
-        self.assertTrue(all(label.endswith(" mmHg") for label in scale_labels))
-        numeric_labels = [int(label.split()[0]) for label in scale_labels]
-        self.assertLess(min(numeric_labels), 71)
-        self.assertGreater(max(numeric_labels), 121)
-        pulse_chart = ReadingChart(readings, pulse=True, start=date(2026, 1, 1), end=date(2026, 1, 1))
+        labels = [call.args[2] for call in chart.canv.drawString.call_args_list]
+        self.assertIn("00:00", labels)
+        self.assertIn("24:00", labels)
+        self.assertIn("Systolic range", labels)
+        self.assertIn("Diastolic range", labels)
+        self.assertTrue(any(label.endswith(" mmHg") for label in labels))
+        self.assertIn(colors.HexColor("#D55E00"), [c.args[0] for c in chart.canv.setStrokeColor.call_args_list])
+        self.assertTrue(chart.canv.setDash.called)
+        empty_chart = ReadingChart(replace(daily, readings=()))
+        empty_chart.canv = MagicMock()
+        empty_chart.draw()
+        empty_labels = [call.args[2] for call in empty_chart.canv.drawString.call_args_list]
+        self.assertIn("No readings in this range", empty_labels)
+        self.assertIn("Systolic range", empty_labels)
+        self.assertIn("Diastolic range", empty_labels)
+        pulse_chart = ReadingChart(daily, pulse=True)
         pulse_chart.canv = MagicMock()
         pulse_chart.draw()
-        self.assertTrue(all(
-            call.args[2].endswith(" bpm") for call in pulse_chart.canv.drawRightString.call_args_list
-        ))
+        pulse_labels = [call.args[2] for call in pulse_chart.canv.drawString.call_args_list]
+        self.assertTrue(any(label.endswith(" bpm") for label in pulse_labels))
+        self.assertNotIn("Systolic range", pulse_labels)
 
-        chart = ReadingChart(readings, start=date(2026, 1, 1), end=date(2026, 1, 30))
+        monthly = replace(daily, options=replace(options, end=date(2026, 1, 30), chart_period="30 Days"))
+        points = report_chart_data(monthly)
+        self.assertEqual((len(points.pressure), points.pressure[0].systolic, points.pulse[0].bpm), (1, 120, 70))
+        chart = ReadingChart(monthly)
         chart.canv = MagicMock()
         chart.draw()
-        labels = [call.args[2] for call in chart.canv.drawCentredString.call_args_list]
-        self.assertEqual(labels, ["01/01", "05/01", "10/01", "15/01", "20/01", "25/01", "30/01", "Date"])
-        circles = [call.args for call in chart.canv.circle.call_args_list]
-        self.assertLess(circles[1][0] - circles[0][0], 15)
+        labels = [call.args[2] for call in chart.canv.drawString.call_args_list]
+        self.assertEqual([label for label in labels if label.startswith("Day ")],
+                         [f"Day {day}" for day in range(1, 31)])
+        with patch("bp_app.report_pdf.BaseDocTemplate.build") as build:
+            build_report_pdf(monthly, Path(self.folder.name) / "unused.pdf")
+        self.assertEqual(sum(
+            isinstance(item, Paragraph) and "Points show daily averages." in item.getPlainText()
+            for item in build.call_args.args[0]
+        ), 2)
+        custom = report_chart_data(replace(monthly, options=replace(monthly.options, chart_period="Custom")))
+        self.assertFalse(custom.daily_averages)
+        self.assertEqual(len(custom.raw), 2)
 
+        evening = report_chart_data(replace(data, options=replace(OPTIONS, chart_display="Evening Sessions")))
+        self.assertEqual([point.systolic for point in evening.raw], [120])
+
+    def test_weekly_chart_smooth_lines_and_accessibility_render_in_pdf(self):
+        self.populate()
+        data = load_report_data(self.database, OPTIONS)
         readings = (
-            replace(readings[0], timestamp=datetime(2026, 2, 10, 3)),
-            replace(readings[1], timestamp=datetime(2026, 2, 11, 21)),
+            replace(data.readings[0], timestamp=datetime(2026, 1, 1, 8)),
+            replace(data.readings[0], timestamp=datetime(2026, 1, 2, 8), systolic=130),
+            replace(data.readings[1], timestamp=datetime(2026, 1, 3, 8), systolic=140),
         )
-        chart = ReadingChart(readings, start=date(2026, 1, 31), end=date(2026, 3, 3))
+        options = replace(
+            OPTIONS, end=date(2026, 1, 7), chart_period="7 Days",
+            line_style="Hybrid (Raw Dots + Smooth Line)", palette="Dyslexia",
+        )
+        data = replace(data, readings=readings, options=options)
+        register_report_fonts()
+        chart = ReadingChart(data)
         chart.canv = MagicMock()
         chart.draw()
-        labels = [call.args for call in chart.canv.drawCentredString.call_args_list if call.args[1] == 15]
-        for left, right in zip(labels, labels[1:]):
-            left_edge = left[0] + pdfmetrics.stringWidth(left[2], FONT, BODY_FONT_SIZE) / 2
-            right_edge = right[0] - pdfmetrics.stringWidth(right[2], FONT, BODY_FONT_SIZE) / 2
-            self.assertLess(left_edge, right_edge)
+        labels = [call.args[2] for call in chart.canv.drawString.call_args_list]
+        self.assertIn("Thu AM", labels)
+        self.assertIn("Wed PM", labels)
+        self.assertIn(colors.HexColor("#FAF8F5"), [c.args[0] for c in chart.canv.setFillColor.call_args_list])
+        self.assertTrue(chart.canv.beginPath.return_value.curveTo.called)
+        output = Path(self.folder.name) / "weekly.pdf"
+        build_report_pdf(data, output)
+        self.assertTrue(output.read_bytes().startswith(b"%PDF-"))
+
+    def test_one_year_limit_and_required_ranges(self):
+        self.assertEqual(earliest_report_date(date(2024, 2, 29)), date(2023, 3, 1))
+        self.assertEqual(earliest_report_date(date(2025, 2, 28)), date(2024, 2, 29))
+        save_personal_details(self.database, PersonalDetailsSnapshot(None, None), PATIENT)
+        with self.assertRaisesRegex(ValueError, "ranges in Settings"):
+            load_report_data(self.database, OPTIONS)
+        with self.assertRaisesRegex(ValueError, "one year"):
+            load_report_data(self.database, replace(OPTIONS, start=date(2025, 1, 1)))
+        with self.assertRaisesRegex(ValueError, "valid reporting period"):
+            load_report_data(self.database, replace(OPTIONS, start=None))
+        save_targets(self.database, load_targets(self.database), Targets(100, 140, 60, 90))
+        data = load_report_data(self.database, replace(OPTIONS, start=date(2025, 1, 3)))
+        with self.assertRaisesRegex(ValueError, "ranges in Settings"):
+            build_report_pdf(replace(data, targets=None), Path(self.folder.name) / "missing.pdf")
+
+    def test_real_pdf_has_two_landscape_chart_pages_between_portrait_pages(self):
+        self.populate()
+        data = load_report_data(self.database, OPTIONS)
+        output = Path(self.folder.name) / "orientations.pdf"
+        chart_pages = []
+        original_draw = ReadingChart.draw
+
+        def capture_chart(chart):
+            chart_pages.append((chart.pulse, chart.canv.getPageNumber()))
+            original_draw(chart)
+
+        with patch.object(ReadingChart, "draw", capture_chart):
+            build_report_pdf(data, output)
+        dimensions = [
+            (float(width), float(height))
+            for width, height in re.findall(rb"/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]", output.read_bytes())
+        ]
+        self.assertEqual([width > height for width, height in dimensions], [False, True, True, False])
+        self.assertEqual(chart_pages, [(False, 2), (True, 3)])
+        monthly = replace(data, options=replace(OPTIONS, end=date(2026, 1, 30), chart_period="30 Days"))
+        build_report_pdf(monthly, output)
+        dimensions = re.findall(rb"/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]", output.read_bytes())
+        self.assertEqual([float(width) > float(height) for width, height in dimensions], [False, True, True, False])
+
+    def test_dialog_period_presets_and_one_year_limit(self):
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        icons = (create_calendar_icon(root, "#315d8a"), create_calendar_icon(root, "#999999"))
+        dialog = ReportDialog(root, self.database, parse_custom_date, center_window, icons, "Tritanopia")
+        for label, days, chart_period in (
+            ("24 Hrs (today)", 1, "24 Hrs"), ("Last 7 days", 7, "7 Days"),
+            ("Last 30 days", 30, "30 Days"),
+        ):
+            dialog.period.set(label)
+            options = dialog.selected_options()
+            self.assertEqual((options.end - options.start).days + 1, days)
+            self.assertEqual((options.chart_period, options.palette), (chart_period, "Tritanopia"))
+        dialog.period.set("Last 12 months")
+        options = dialog.selected_options()
+        self.assertEqual(options.start, earliest_report_date(options.end))
+        dialog.period.set("Custom")
+        dialog.start.set("01/01/2024")
+        dialog.end.set("01/01/2025")
+        with self.assertRaisesRegex(ValueError, "one year"):
+            dialog.selected_options()
+        self.assertTrue(dialog.close())
 
     def test_real_pdf_escapes_text_rejects_unsupported_glyphs_and_handles_empty_data(self):
         self.populate()
@@ -282,7 +576,8 @@ class ReportTests(unittest.TestCase):
     def test_body_text_and_observation_icons_are_balanced(self):
         self.populate()
         data = load_report_data(self.database, OPTIONS)
-        with patch("bp_app.report_pdf.SimpleDocTemplate.build") as build:
+        with patch("bp_app.report_pdf.BaseDocTemplate.build") as build, \
+             patch("bp_app.report_pdf.BaseDocTemplate.addPageTemplates") as templates:
             build_report_pdf(data, Path(self.folder.name) / "unused.pdf")
         story = build.call_args.args[0]
 
@@ -311,12 +606,13 @@ class ReportTests(unittest.TestCase):
         ]
         self.assertTrue(icons)
         self.assertTrue(all(1.5 * font_size <= icon.drawWidth <= 2.5 * font_size for icon in icons))
-        chart = ReadingChart(data.readings)
+        chart = ReadingChart(data)
         chart.canv = MagicMock()
         chart.draw()
         self.assertEqual(chart.canv.setFont.call_args.args[1], font_size)
         footer_canvas = MagicMock()
-        build.call_args.kwargs["onFirstPage"](footer_canvas, SimpleNamespace(page=1))
+        page_template = templates.call_args.args[0][0]
+        page_template.onPage(footer_canvas, SimpleNamespace(page=1, pageTemplate=page_template))
         self.assertEqual(footer_canvas.setFont.call_args.args[1], font_size)
 
     def test_preview_invalidation_reviewed_save_and_cleanup(self):
@@ -409,6 +705,30 @@ class ReportTests(unittest.TestCase):
         error.assert_called_once()
         self.assertEqual(destination.read_bytes(), b"existing file")
         self.assertFalse(list(Path(self.folder.name).glob(".MeaTabularBP-save-*.tmp")))
+        self.assertTrue(dialog.close())
+
+    def test_report_warns_before_previewing_inconsistent_measurements(self):
+        self.populate()
+        archive_readings(self.database, [("2026-01-01 10:00:00", 80, 100, 65, 0, 0)])
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        icons = (create_calendar_icon(root, "#315d8a"), create_calendar_icon(root, "#999999"))
+        dialog = ReportDialog(root, self.database, parse_custom_date, center_window, icons)
+        dialog.period.set("Custom")
+        dialog.start.set("01/01/2026")
+        dialog.end.set("02/01/2026")
+        with patch("bp_app.report_view.messagebox.askyesno", return_value=False) as confirm:
+            dialog.preview()
+        self.assertIn("not a diagnosis", confirm.call_args.args[1])
+        self.assertIsNone(dialog.preview_bytes)
+        self.assertFalse(preview_root(self.database).exists())
+        with (
+            patch("bp_app.report_view.messagebox.askyesno", return_value=True),
+            patch("bp_app.report_view.os.startfile"),
+        ):
+            dialog.preview()
+        self.assertIsNotNone(dialog.preview_bytes)
         self.assertTrue(dialog.close())
 
 

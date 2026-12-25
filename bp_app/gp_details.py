@@ -6,7 +6,7 @@ from dataclasses import astuple, dataclass
 from pathlib import Path
 from typing import Optional
 
-from .schema import connect_database, initialize_database
+from .schema import connect_database, database_available, initialize_database
 
 
 class GPDetailsConflictError(RuntimeError):
@@ -53,7 +53,7 @@ def parse_gp_details(values):
 
 
 def load_gp_details(database: Path) -> GPDetailsSnapshot:
-    if not database.exists():
+    if not database_available(database):
         return GPDetailsSnapshot(None, None)
     initialize_database(database)
     with closing(connect_database(database, read_only=True)) as connection:

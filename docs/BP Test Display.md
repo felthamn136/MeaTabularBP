@@ -16,7 +16,13 @@ Run the display with Python on Windows:
 python .\bp_test_display.py
 ```
 
-The display opens on **Dashboard**. Open **Measurement History** to see saved
+The display opens on **Dashboard**. Select **Help** to open the bundled guide
+offline in a separate window that can remain open alongside the application.
+The section selector and page buttons navigate its original pages;
+**Find next page** searches the page text and **Larger page** enlarges the
+display. Scroll to view the full page.
+
+Open **Measurement History** to see saved
 readings newest first. Use **Sort** to switch between newest and oldest first. Select a row to
 see its raw movement and irregular-heartbeat flags.
 Use the measurement range to show all readings, today, or the last 7 or 30
@@ -38,20 +44,26 @@ style** to choose:
 - **Hybrid (Raw Dots + Smooth Line)**: individual reading dots and a moving
   average line.
 
+For the **30 Days** preset, each dot represents one day's average blood pressure
+and pulse, with no dot for days without readings. Straight lines connect those
+daily averages. Both smoothed styles show the daily-average dots alongside a
+three-day moving-average line. Hovering over a dot shows the date and number of
+readings included.
+
 Use **Chart display** to choose all individual measurements, readings assigned
 to morning sessions, or readings assigned to evening sessions. Session modes
 use explicit database assignments, not the measurement's time of day; they
 exclude unassigned readings. The date range applies to measurement timestamps,
-not the session date. Raw styles show individual assigned readings; trend
-styles aggregate those readings by time bucket, not separately by session.
+not the session date. Outside the 30 Days preset, raw styles show individual
+assigned readings; trend styles aggregate selected readings by time bucket, not
+separately by session.
 Use Measurement Sessions to assign or reassign readings to those sessions.
 
 Each trend point averages the readings in its bucket and the immediately
 preceding and following buckets. Every reading has equal weight, and an empty
 bucket is not skipped to find a more distant neighbour. A window containing one
-reading shows that reading. One day uses hourly buckets, seven days uses
-calendar days, and 30 days uses consecutive seven-day buckets starting at the
-beginning of the range. All Readings uses monthly buckets for the current and
+reading shows that reading. One day uses hourly buckets, while seven and 30 days
+use calendar days. All Readings uses monthly buckets for the current and
 preceding 11 calendar months through today. Custom ranges use hourly buckets
 for one day, daily for 2-7 days, weekly for 8-30 days, and monthly for longer
 ranges. The custom range includes both selected dates. The dashboard reloads
@@ -67,9 +79,9 @@ their units, use rounded intervals and
 expand for all displayed readings and, on the blood-pressure chart, visible
 personal ranges. Axis labels do not change the trend aggregation described above.
 
-Hover over a raw dot for its date, time and reading. In trend-only mode, hover
-over a trend point for the date span, count and average of the readings in its
-window. Blood pressure and hover Bpm are rounded to the nearest whole number,
+Outside the 30 Days preset, hover over a raw dot for its date, time and reading.
+In trend-only mode, hover over a trend point for the date span, count and
+average of the readings in its window. Blood pressure and hover Bpm are rounded to the nearest whole number,
 with halves rounded away from zero; plotted Bpm averages retain their fractional
 values. Trend curves pass through their average points and stay between adjacent
 points. The curves are interpolation, not additional measurements, and may
@@ -97,7 +109,27 @@ opens. All Readings includes all stored measurements; custom dates are inclusive
 An empty range shows dashes. Values are whole numbers, rounded to the nearest
 number with halves away from zero.
 
-Import CSV remains a placeholder.
+**Import CSV** opens a mapping and preview dialog for comma-separated UTF-8
+CSV files with a header row. Select a date format (DD/MM/YYYY, MM/DD/YYYY or
+YYYY-MM-DD) and map the date/date-time, systolic, diastolic and pulse columns.
+Time may be part of the date column or mapped separately; it must include hours
+and minutes and may use seconds or AM/PM. Movement and heartbeat flag columns
+and measurement notes are optional; flags must be 0, 1 or blank. Blank or
+unmapped flags are shown as not recorded, not as negative results.
+
+Preview validates all rows before saving, showing the CSV line number and
+whether each measurement is new, a duplicate or a conflict. An invalid row
+blocks the batch. Importing requires confirmation and saves only new
+measurements in one transaction. Duplicate or conflicting timestamps are
+skipped without changing existing readings or notes, including if another
+window changes the database after preview. Only mapped columns are imported.
+Imported measurements appear in history, charts, statistics and GP reports.
+
+Use **Dark mode** in Settings to switch application controls and in-app
+dialogs between dark and light. The preference is saved in `appearance.json`
+beside the readings database. Charts retain the selected accessibility colours
+and PDF reports are unchanged. Native operating-system dialogs use the system
+appearance.
 
 In **Settings**, enter systolic lower and upper and diastolic lower and upper
 personal range limits in mmHg, then select **Save Ranges**. All four fields
@@ -146,9 +178,48 @@ assigned readings within that period. Verify patient and GP details and the
 entire preview before saving. Changing report options invalidates the preview;
 later database changes do not change it. The PDF is descriptive and is not a
 clinical assessment. Missing events do not imply non-compliance.
-Report graphs show individual measurements across the full selected reporting
-period. For all measurements, the axes cover the first through last measurement
-dates; a one-day report uses a 24-hour time axis.
+
+For guided timing, select **Prompted BP Protocol** on
+Dashboard and press Start. The stopwatch prompts for the first reading at five
+minutes, pauses for one minute, then runs for three more minutes before prompting
+for the second reading and stopping. Reset starts the process over. The app
+cannot detect actual readings: ensure they are at least one minute apart. The
+popup summarises NICE guidance; this specific timer sequence is a prompting aid,
+not a NICE requirement. The timer does not save readings.
+Tick **Pink noise** to loop a local WAV file during the running phases. It stops
+during the one-minute pause and when the timer finishes, resets or closes. The
+recording is included in the application; if unavailable, choose a local WAV.
+Use the computer's audio controls to adjust the volume. [AudioCheck](https://www.audiocheck.net/)
+states that its tests are for personal and educational use; commercial use
+requires permission.
+
+For a separate optional **Home Monitoring Assessment**, select a monitoring
+start date (day 1) and end date, load readings and explicitly confirm the
+readings belonging to that period. Confirmed day-one readings remain visible
+but are excluded from this assessment's average; unselected readings are not
+used. The screen identifies reading dispositions and flags absent confirmed
+days or sessions, unassigned or date-mismatched sessions, and consecutive
+readings less than one minute apart in an assigned session. Session labels and
+timestamps are patient-provided. The app cannot verify seated position, waking
+hours, device accuracy or device flags for this assessment. The result is not a
+diagnosis or a claim of NICE compliance; review it with a clinician.
+
+The assessment is held in memory and does not alter readings or assignments.
+Open the GP report from the assessment screen to optionally include the
+reviewed average, reading list and warnings separately from ordinary statistics.
+The list includes all loaded readings, including those not selected. The report
+period must contain the entire assessment period, including day 1.
+If readings or sessions change before preview, reload and review the assessment.
+Closing the assessment discards its selection; a saved PDF remains a snapshot.
+Save valid personal blood-pressure ranges in Settings before generating a
+report: both ranges always appear on its blood-pressure chart. Reports cover at
+most one year; select 24 Hrs (today), 7 days, 30 days, 12 months or an
+inclusive custom period. Blood pressure and pulse each have a separate landscape
+page, while the other pages remain portrait. Charts use the Dashboard's selected
+display, line style and accessibility palette and match its period-dependent
+scaling. The 30-day preset shows daily averages; a custom period uses custom
+scaling. The chart display filter does not change the report summary or
+detailed history.
 
 When observations are included, detailed history uses the arm icon for a
 movement flag of 1 and the heart icon for an irregular-heartbeat flag of 1;
@@ -177,8 +248,9 @@ are shown beside the checkbox; they do not affect the Bpm chart. The displayed
 limits are the current saved ranges applied to the
 entire selected date range, not a record of earlier ranges. The checkbox is
 unavailable until ranges are saved, and the dashboard reloads them when
-opened. A smoothed trend can conceal individual readings outside the ranges;
-choose raw or hybrid mode to see individual readings.
+opened. A smoothed trend can conceal individual readings outside the ranges.
+To see individual readings, choose raw or hybrid mode with a period other than
+30 Days, or consult Measurement History.
 
 Select a measurement to add or edit its optional note, then choose **Save Note**.
 **Cancel Changes** reloads the saved note; **Delete Note** asks for confirmation.
@@ -196,9 +268,21 @@ and reports; movement and heartbeat indicators are not recorded for them.
 An unsaved history note is preserved, and its history refresh is deferred
 until the note is saved or cancelled.
 
-The display uses the included `omblepy` source by default. To transfer new
-readings, select **Synchronise** on Dashboard, activate the paired monitor's
-normal Bluetooth transfer mode, and select **Start synchronisation**. The
+The display uses the included `omblepy` source by default. On **Device
+Settings**, choose the monitor model, put the paired device in Bluetooth
+transfer mode, and select **Find nearby devices**. Choose your monitor by name
+and address, or enter its Bluetooth address manually, then select **Connect
+and save device**. A nearby name does not prove a monitor's model; confirm the
+selected device yourself. This app does not pair monitors or change their
+settings. It imports user 1 readings into the current person's database.
+Only the Evolv has been tested in this app; the other listed models have basic
+readout support in Omblepy but require app-level hardware testing.
+
+After a successful transfer, the selected model, address and advertised name
+are saved in `device.json` alongside the database, separately from readings.
+**Forget saved device** removes those details. For later transfers, select
+**Synchronise** on Dashboard, activate the paired monitor's normal Bluetooth
+transfer mode, and select **Start synchronisation**. The
 progress bar advances through preparation, reading, saving and display refresh.
 It shows completed stages, not transfer percentage or remaining time. Reading
 the monitor may take a while without the bar moving. The window reports
@@ -212,9 +296,7 @@ The Dashboard refreshes when visible or reopened. Select **Refresh** to reload
 its readings and personal ranges manually without changing the current chart
 settings or applied date range. Measurement History refreshes
 after a successful transfer, unless a note has unsaved edits. A transfer can
-also be started from **Device Transfer**.
-The monitor must already be paired. The display uses the Bluetooth address in
-`device details.md`, which can be changed in the window.
+also be started from **Device Settings**. The monitor must already be paired.
 
 Omblepy is included as a Git submodule from
 [felthamn136/omblepy](https://github.com/felthamn136/omblepy). A different
@@ -240,6 +322,12 @@ worker, and its device drivers. A separate Python installation or SQLite
 server is not needed on the target Windows computer. This produces a portable
 folder, not an installer.
 
+The bundled `bp_app\assets\user_guide.zip` includes the source PDF, page
+images and search index. To update it after revising the guide, use an
+environment with PyMuPDF installed and run
+`python .\tools\build_help.py <guide.pdf> .\bp_app\assets\user_guide.zip`,
+then rebuild the application. This generation tool is not needed to run Help.
+
 PyInstaller builds for the operating system on which it runs. A Linux build
 must be made and tested on Linux; Linux packaging and Bluetooth transfer have
 not yet been verified.
@@ -253,7 +341,7 @@ already exists with different values, it is skipped and reported as a
 conflict; the existing values remain unchanged. This means multiple readings
 with the same timestamp are not yet supported. The database is for one monitor/user.
 
-Each test also saves Omblepy's CSV and any backups in a separate folder under
+Each transfer saves Omblepy's CSV in a separate folder under
 `%LOCALAPPDATA%\MeaTabularBP\readings\tests`. Previous saved files are not
 deleted. A transfer reads the monitor's stored measurements, including older
 ones. The database and CSV files contain health data in plain text.
@@ -294,7 +382,8 @@ an older database, the application saves a verified backup alongside it:
 `readings.pre-targets-<id>.sqlite3` when adding personal ranges, or
 `readings.pre-session-lifecycle-<id>.sqlite3` when adding session status, or
 `readings.pre-manual-readings-<id>.sqlite3` when adding manual-entry provenance
-to a version-9 database.
+to a version-9 database, or `readings.pre-csv-import-<id>.sqlite3` when
+adding CSV import provenance to a version-10 database.
 Both the
 database and backups contain health data. Unknown or newer database versions
 are rejected, so older application builds cannot open an upgraded database.
@@ -321,6 +410,45 @@ relocation: older versions continue to use the old database and their new
 readings will not automatically appear in the relocated database.
 If the application reports an interrupted relocation, do not delete the
 database or relocation lock; keep the original files and seek help to recover.
+
+### Backup and restore
+
+Select **Settings > Back up database...** and choose a new filename to create
+a checked backup without overwriting existing files. Back up regularly to
+protected, separate storage. Migration backups are not a substitute for
+regular backups.
+
+To restore a backup, close all copies of the app and other database tools.
+Move the existing `readings.sqlite3` and any files named
+`readings.sqlite3-wal`, `readings.sqlite3-shm` or `readings.sqlite3-journal`
+together to a secure recovery folder without deleting them. Copy the backup
+into `SQLite_UserDate` as `readings.sqlite3`, retaining the original backup.
+Restart the app and check the restored data; changes made after that backup
+will not be present. Keep all files and seek help if recovery fails.
+
+After this build has successfully opened a database, it records that the
+database is required and reports an unexpectedly missing file. This cannot
+detect prior loss or loss of both marker files. Backup files and transfer CSVs
+contain unencrypted health data; use appropriate account permissions and device
+and backup encryption. Where available, use Windows device encryption or
+BitLocker, keep its recovery key secure and protect external backup storage
+separately. Disk encryption does not prevent someone using the signed-in account
+from reading these files. The app does not enable encryption or provide a
+database password.
+
+Report previews are removed when the report window closes. On the next start,
+the app attempts to remove previews left by an interrupted app while leaving
+previews used by other running instances alone. It reports files it cannot
+remove. Older versions' system temporary files and temporary save files in a
+chosen destination are not automatically removed; inspect them only after
+closing the relevant viewers and applications. Deleted files are not guaranteed
+to be securely erased.
+
+Manual entry and CSV import ask for confirmation when systolic is not greater
+than diastolic. Device transfers, history details and report previews also flag
+zero, negative, non-integer or inconsistent values. These checks do not change
+saved measurements, provide a diagnosis, or establish that other values are
+valid. Check original values and consult a clinician when needed.
 
 ## Application structure
 

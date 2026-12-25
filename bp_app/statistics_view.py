@@ -5,22 +5,30 @@ import sqlite3
 import tkinter as tk
 from tkinter import messagebox, ttk
 
+from .branding import create_brand_label
 from .dashboard import round_chart_value
 
 
 class MeasurementStatistics(ttk.Frame):
-    def __init__(self, parent, load_measurements):
+    def __init__(self, parent, load_measurements, brand_image=None):
         super().__init__(parent, padding=8)
         self.load_measurements = load_measurements
         self.period_text = tk.StringVar(master=self, value="Selected period: unavailable")
         self.count_text = tk.StringVar(master=self, value="Measurements included: unavailable")
         self.values = {}
 
-        ttk.Label(self, text="Measurement Statistics", font=("TkDefaultFont", 11, "bold")).pack(
+        header = ttk.Frame(self)
+        header.pack(fill="x")
+        self.brand_label = create_brand_label(header, brand_image)
+        if self.brand_label is not None:
+            self.brand_label.pack(side="right", anchor="ne", padx=(8, 0))
+        labels = ttk.Frame(header)
+        labels.pack(side="left", fill="x", expand=True)
+        ttk.Label(labels, text="Measurement Statistics", font=("TkDefaultFont", 11, "bold")).pack(
             anchor="w", pady=(0, 8)
         )
-        ttk.Label(self, textvariable=self.period_text).pack(anchor="w")
-        ttk.Label(self, textvariable=self.count_text).pack(anchor="w", pady=(0, 6))
+        ttk.Label(labels, textvariable=self.period_text).pack(anchor="w")
+        ttk.Label(labels, textvariable=self.count_text).pack(anchor="w", pady=(0, 6))
         for group in ("Averages", "Minimums", "Maximums"):
             frame = ttk.LabelFrame(self, text=group, padding=8)
             frame.pack(fill="x", pady=(0, 10))

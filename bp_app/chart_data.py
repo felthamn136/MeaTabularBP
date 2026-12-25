@@ -40,6 +40,7 @@ class ChartData:
     total: int
     reading_count: int
     raw: tuple
+    daily_averages: bool = False
 
 
 def month_index(value):
@@ -56,7 +57,7 @@ def chart_range(period, today, custom_range=None):
     if period == "7 Days":
         return today - timedelta(days=6), today, "day"
     if period == "30 Days":
-        return today - timedelta(days=29), today, "week"
+        return today - timedelta(days=29), today, "day"
     if period == "All Readings":
         return month_from_index(max(0, month_index(today) - 11)), today, "month"
     if period == "Custom" and custom_range is not None:
@@ -125,6 +126,7 @@ def build_chart_data(rows, period, custom_range=None, today=None):
     return ChartData(
         start, end, scale, tuple(pressure), tuple(pulse), len(rows), len(raw),
         tuple(sorted(raw, key=lambda reading: reading.timestamp)),
+        period == "30 Days",
     )
 
 

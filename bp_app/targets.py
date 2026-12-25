@@ -7,7 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Optional
 
-from .schema import connect_database, initialize_database
+from .schema import connect_database, database_available, initialize_database
 
 
 class TargetConflictError(RuntimeError):
@@ -50,7 +50,7 @@ def parse_targets(values) -> Targets:
 
 
 def load_targets(database: Path) -> TargetSnapshot:
-    if not database.exists():
+    if not database_available(database):
         return TargetSnapshot(None, None)
     initialize_database(database)
     with closing(connect_database(database, read_only=True)) as connection:
