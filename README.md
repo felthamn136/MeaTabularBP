@@ -64,18 +64,18 @@ For subsequent transfers, put the monitor into transfer mode and select
 - Database: `%USERPROFILE%\SQLite_UserDate\readings.sqlite3` on Windows
   (`~/SQLite_UserDate/readings.sqlite3` on Linux).
 - Transfer CSV files: `%LOCALAPPDATA%\MeaTabularBP\readings\tests` on Windows.
-- Backups, transfer files and exported reports can contain health data. The app
-  does not encrypt these files or provide a database password. Protect your
-  Windows account, use device encryption or BitLocker where available, and
-  protect external backups separately. Disk encryption does not protect files
-  from someone using your signed-in account.
+- The database, backups, transfer files and exported reports contain health
+  data without application-level encryption. The app provides no database
+  password. Protect your Windows account, use device encryption or BitLocker
+  where available, and protect external backups separately. Disk encryption
+  does not protect files from someone using your signed-in account.
 
 Use **Settings > Back up database...** regularly and keep a protected copy on
 separate storage. A backup contains only data saved when it was made. For safe
 restoration, including preserving the existing database and its associated
 files, follow [Backup and restore](<docs/BP Test Display.md#backup-and-restore>).
 If a previously initialized database is missing, the app reports it rather
-than silently replacing it; this protection cannot detect loss of its markers.
+than silently replacing it; this protection cannot detect loss of both markers.
 
 ## Tests
 
