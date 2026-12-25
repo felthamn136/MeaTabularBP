@@ -1,0 +1,318 @@
+import sqlite3
+import tempfile
+import threading
+import unittest
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import closing
+from pathlib import Path
+from unittest.mock import patch
+
+from bp_app.paths import prepare_database_path
+from bp_app.schema import APPLICATION_ID, SCHEMA_VERSION, connect_database, initialize_database
+from bp_app.sessions import assign_readings, create_session, list_session_summaries, unassign_reading
+from bp_app.storage import archive_readings, load_archive
+
+
+FIRST = ("2026-01-01 08:00:00", "130", "60", "56", "0", "1")
+SECOND = ("2026-01-01 08:05:00", "132", "65", "60", "0", "1")
+SINGLE = ("2026-01-01 11:00:00", "120", "90", "55", "0", "1")
+
+
+def create_legacy_database(database):
+    with closing(sqlite3.connect(database)) as connection:
+        with connection:
+            connection.execute(
+                """CREATE TABLE readings (
+                    datetime TEXT PRIMARY KEY NOT NULL,
+                    sys INTEGER NOT NULL,
+                    dia INTEGER NOT NULL,
+                    bpm INTEGER NOT NULL,
+                    mov INTEGER NOT NULL,
+                    ihb INTEGER NOT NULL
+                )"""
+            )
+            connection.execute("INSERT INTO readings VALUES (?, ?, ?, ?, ?, ?)", FIRST)
+
+
+class DatabaseRelocationTests(unittest.TestCase):
+    def test_existing_database_and_backups_are_preserved(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            legacy = home / "old"
+            legacy.mkdir()
+            source = legacy / "readings.sqlite3"
+            create_legacy_database(source)
+            initialize_database(source)
+            session = create_session(source, "2026-01-01", "morning")
+            assign_readings(source, session, [FIRST[0]])
+            backup = next(legacy.glob("readings.pre-sessions-*.sqlite3"))
+
+            destination = prepare_database_path(home, legacy)
+            self.assertEqual(destination, home / "SQLite_UserDate" / "readings.sqlite3")
+            self.assertEqual(load_archive(destination), load_archive(source))
+            self.assertEqual(list_session_summaries(destination), list_session_summaries(source))
+            self.assertEqual((destination.parent / backup.name).read_bytes(), backup.read_bytes())
+            self.assertTrue(source.exists())
+
+            archive_readings(destination, [SECOND])
+            self.assertEqual(prepare_database_path(home, legacy), destination)
+            self.assertEqual(len(load_archive(destination)), 2)
+            self.assertEqual(len(load_archive(source)), 1)
+
+    def test_fresh_install_uses_requested_folder(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            destination = prepare_database_path(home, home / "missing")
+            self.assertEqual(destination, home / "SQLite_UserDate" / "readings.sqlite3")
+            archive_readings(destination, [FIRST])
+            self.assertEqual(len(load_archive(destination)), 1)
+
+    def test_conflicting_backup_is_not_overwritten(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            legacy = home / "old"
+            legacy.mkdir()
+            source = legacy / "readings.sqlite3"
+            create_legacy_database(source)
+            initialize_database(source)
+            backup = next(legacy.glob("readings.pre-sessions-*.sqlite3"))
+            destination_folder = home / "SQLite_UserDate"
+            destination_folder.mkdir()
+            existing = destination_folder / backup.name
+            existing.write_bytes(b"existing file")
+
+            with self.assertRaisesRegex(FileExistsError, "not overwritten"):
+                prepare_database_path(home, legacy)
+            self.assertEqual(existing.read_bytes(), b"existing file")
+            self.assertFalse((destination_folder / "readings.sqlite3").exists())
+            self.assertEqual(len(load_archive(source)), 1)
+
+    def test_failed_database_verification_removes_incomplete_copy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            legacy = home / "old"
+            legacy.mkdir()
+            source = legacy / "readings.sqlite3"
+            archive_readings(source, [FIRST])
+            with patch("bp_app.paths.verify_database", side_effect=[None, sqlite3.DatabaseError("verification failed")]):
+                with self.assertRaisesRegex(sqlite3.DatabaseError, "verification failed"):
+                    prepare_database_path(home, legacy)
+            destination_folder = home / "SQLite_UserDate"
+            self.assertFalse((destination_folder / "readings.sqlite3").exists())
+            self.assertFalse((destination_folder / ".readings-relocation.lock").exists())
+            self.assertEqual(len(load_archive(source)), 1)
+            self.assertEqual(len(load_archive(prepare_database_path(home, legacy))), 1)
+
+    def test_interrupted_relocation_can_reuse_an_identical_copied_backup(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            legacy = home / "old"
+            legacy.mkdir()
+            source = legacy / "readings.sqlite3"
+            create_legacy_database(source)
+            initialize_database(source)
+            backup = next(legacy.glob("readings.pre-sessions-*.sqlite3"))
+            with patch("bp_app.paths.copy_database", side_effect=OSError("copy failed")):
+                with self.assertRaisesRegex(OSError, "copy failed"):
+                    prepare_database_path(home, legacy)
+            copied_backup = home / "SQLite_UserDate" / backup.name
+            self.assertEqual(copied_backup.read_bytes(), backup.read_bytes())
+            self.assertEqual(len(load_archive(prepare_database_path(home, legacy))), 1)
+
+    def test_empty_source_database_is_not_treated_as_an_empty_archive(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            legacy = home / "old"
+            legacy.mkdir()
+            (legacy / "readings.sqlite3").touch()
+            with self.assertRaisesRegex(sqlite3.DatabaseError, "recognized readings table"):
+                prepare_database_path(home, legacy)
+            self.assertFalse((home / "SQLite_UserDate" / "readings.sqlite3").exists())
+
+    def test_relocation_lock_prevents_access_to_incomplete_copy(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            legacy = home / "old"
+            legacy.mkdir()
+            archive_readings(legacy / "readings.sqlite3", [FIRST])
+            destination_folder = home / "SQLite_UserDate"
+            destination_folder.mkdir()
+            lock = destination_folder / ".readings-relocation.lock"
+            lock.touch()
+            (destination_folder / "readings.sqlite3").touch()
+            with self.assertRaisesRegex(OSError, "needs attention"):
+                prepare_database_path(home, legacy)
+            self.assertTrue(lock.exists())
+
+    def test_database_snapshot_includes_uncheckpointed_wal(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            legacy = home / "old"
+            legacy.mkdir()
+            source = legacy / "readings.sqlite3"
+            archive_readings(source, [FIRST])
+            with closing(sqlite3.connect(source)) as connection:
+                self.assertEqual(connection.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+                with connection:
+                    connection.execute("INSERT INTO readings VALUES (?, ?, ?, ?, ?, ?)", SECOND)
+                self.assertTrue(source.with_name(source.name + "-wal").exists())
+                destination = prepare_database_path(home, legacy)
+                self.assertEqual(len(load_archive(destination)), 2)
+
+
+class SessionDatabaseTests(unittest.TestCase):
+    def test_existing_database_is_backed_up_and_migrated_without_losing_readings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            create_legacy_database(database)
+            initialize_database(database)
+            self.assertEqual(load_archive(database), [("2026-01-01 08:00:00", 130, 60, 56, 0, 1)])
+            backups = list(Path(folder).glob("readings.pre-sessions-*.sqlite3"))
+            self.assertEqual(len(backups), 1)
+            with closing(sqlite3.connect(backups[0])) as backup:
+                self.assertEqual(backup.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                self.assertEqual(backup.execute("SELECT COUNT(*) FROM readings").fetchone()[0], 1)
+                self.assertEqual(backup.execute("PRAGMA user_version").fetchone()[0], 0)
+            with closing(connect_database(database)) as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+                self.assertEqual(connection.execute("PRAGMA application_id").fetchone()[0], APPLICATION_ID)
+                self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
+            initialize_database(database)
+            self.assertEqual(len(list(Path(folder).glob("readings.pre-sessions-*.sqlite3"))), 1)
+
+    def test_sessions_keep_exact_sums_for_single_and_multiple_readings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            archive_readings(database, [FIRST, SECOND, SINGLE])
+            morning = create_session(database, "2026-01-01", "morning")
+            single = create_session(database, "2026-01-01", "morning")
+            evening = create_session(database, "2026-01-01", "evening")
+            assign_readings(database, morning, [FIRST[0], SECOND[0]])
+            assign_readings(database, single, [SINGLE[0]])
+            self.assertEqual(
+                list_session_summaries(database),
+                [
+                    (morning, "2026-01-01", "morning", 2, 262, 125, 116, "average"),
+                    (single, "2026-01-01", "morning", 1, 120, 90, 55, "single"),
+                    (evening, "2026-01-01", "evening", 0, 0, 0, 0, "empty"),
+                ],
+            )
+
+    def test_assignment_is_atomic_unique_and_protects_saved_readings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            archive_readings(database, [FIRST, SECOND])
+            morning = create_session(database, "2026-01-01", "morning")
+            evening = create_session(database, "2026-01-01", "evening")
+            with self.assertRaises(sqlite3.IntegrityError):
+                assign_readings(database, morning, [FIRST[0], "missing"])
+            self.assertEqual(list_session_summaries(database)[0][3], 0)
+            assign_readings(database, morning, [FIRST[0]])
+            with self.assertRaises(sqlite3.IntegrityError):
+                assign_readings(database, evening, [FIRST[0]])
+            with closing(connect_database(database)) as connection:
+                self.assertEqual(connection.execute("PRAGMA foreign_keys").fetchone()[0], 1)
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute("DELETE FROM sessions WHERE session_id = ?", (morning,))
+                with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute("DELETE FROM readings WHERE datetime = ?", (FIRST[0],))
+            self.assertEqual(len(load_archive(database)), 2)
+            self.assertEqual(list_session_summaries(database)[0][3], 1)
+            _, added, duplicates, conflicts = archive_readings(database, [FIRST])
+            self.assertEqual((added, duplicates, conflicts), (0, 1, 0))
+            self.assertEqual(list_session_summaries(database)[0][3], 1)
+            with self.assertRaises(ValueError):
+                unassign_reading(database, evening, FIRST[0])
+            self.assertEqual(list_session_summaries(database)[0][3], 1)
+            unassign_reading(database, morning, FIRST[0])
+            assign_readings(database, evening, [FIRST[0]])
+            self.assertEqual(len(load_archive(database)), 2)
+            self.assertEqual([row[3] for row in list_session_summaries(database)], [0, 1])
+
+    def test_concurrent_assignments_cannot_share_a_reading(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            archive_readings(database, [FIRST])
+            sessions = [
+                create_session(database, "2026-01-01", "morning"),
+                create_session(database, "2026-01-01", "evening"),
+            ]
+            barrier = threading.Barrier(2)
+
+            def assign(session_id):
+                barrier.wait(timeout=5)
+                try:
+                    assign_readings(database, session_id, [FIRST[0]])
+                    return "assigned"
+                except sqlite3.IntegrityError:
+                    return "already assigned"
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                results = list(executor.map(assign, sessions))
+            self.assertCountEqual(results, ["assigned", "already assigned"])
+            self.assertEqual(sum(row[3] for row in list_session_summaries(database)), 1)
+
+    def test_bad_session_values_do_not_create_database(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            for session_date, period in (
+                ("2026-02-30", "morning"),
+                ("2026-01-01", "afternoon"),
+                ("20260101", "morning"),
+            ):
+                with self.subTest(session_date=session_date, period=period):
+                    with self.assertRaises(ValueError):
+                        create_session(database, session_date, period)
+            self.assertFalse(database.exists())
+
+    def test_backup_failure_prevents_migration(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            create_legacy_database(database)
+            with patch("bp_app.schema.backup_legacy_database", side_effect=OSError("backup failed")):
+                with self.assertRaisesRegex(OSError, "backup failed"):
+                    initialize_database(database)
+            with closing(sqlite3.connect(database)) as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 0)
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM readings").fetchone()[0], 1)
+                self.assertIsNone(connection.execute("SELECT name FROM sqlite_master WHERE name='sessions'").fetchone())
+
+    def test_failed_schema_change_rolls_back_without_changing_readings(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            create_legacy_database(database)
+            with closing(sqlite3.connect(database)) as connection:
+                connection.execute("CREATE INDEX session_readings_session_idx ON readings(sys)")
+            with self.assertRaises(sqlite3.OperationalError):
+                initialize_database(database)
+            with closing(sqlite3.connect(database)) as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 0)
+                self.assertEqual(connection.execute("PRAGMA application_id").fetchone()[0], 0)
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM readings").fetchone()[0], 1)
+                self.assertIsNone(connection.execute("SELECT name FROM sqlite_master WHERE name='sessions'").fetchone())
+
+    def test_rejects_unknown_database_and_newer_schema(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            with closing(sqlite3.connect(database)) as connection:
+                connection.execute("CREATE TABLE unrelated (value TEXT)")
+            with self.assertRaises(sqlite3.DatabaseError):
+                initialize_database(database)
+            with closing(sqlite3.connect(database)) as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 0)
+                self.assertIsNotNone(connection.execute("SELECT name FROM sqlite_master WHERE name='unrelated'").fetchone())
+                connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION + 1}")
+            with self.assertRaisesRegex(sqlite3.DatabaseError, "newer than supported"):
+                initialize_database(database)
+
+    def test_rejects_schema_version_with_unknown_application_id(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            with closing(sqlite3.connect(database)) as connection:
+                connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")
+            with self.assertRaisesRegex(sqlite3.DatabaseError, "application ID"):
+                initialize_database(database)
+
+
+if __name__ == "__main__":
+    unittest.main()

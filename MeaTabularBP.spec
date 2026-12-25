@@ -1,0 +1,58 @@
+# -*- mode: python ; coding: utf-8 -*-
+from pathlib import Path
+
+
+root = Path(SPECPATH)
+omblepy = root / "omblepy"
+if not all(path.is_file() for path in (
+    omblepy / "omblepy.py",
+    omblepy / "sharedDriver.py",
+    omblepy / "deviceSpecific" / "hem-7600t.py",
+)):
+    raise SystemExit("Initialize the Omblepy submodule before building.")
+
+omblepy_data = [
+    (str(omblepy / "omblepy.py"), "omblepy"),
+    (str(omblepy / "sharedDriver.py"), "omblepy"),
+]
+omblepy_data.extend(
+    (str(driver), str(Path("omblepy") / "deviceSpecific"))
+    for driver in sorted((omblepy / "deviceSpecific").glob("*.py"))
+)
+
+app = Analysis(
+    [str(root / "bp_test_display.py")],
+    pathex=[str(root)],
+    datas=omblepy_data,
+)
+worker = Analysis(
+    [str(root / "bp_omblepy_worker.py")],
+    pathex=[str(root)],
+    hiddenimports=["bleak", "terminaltables", "sqlite3"],
+)
+
+app_exe = EXE(
+    PYZ(app.pure),
+    app.scripts,
+    [],
+    exclude_binaries=True,
+    name="MeaTabularBP",
+    console=False,
+)
+worker_exe = EXE(
+    PYZ(worker.pure),
+    worker.scripts,
+    [],
+    exclude_binaries=True,
+    name="OmblepyWorker",
+    console=True,
+)
+collection = COLLECT(
+    app_exe,
+    worker_exe,
+    app.binaries,
+    worker.binaries,
+    app.datas,
+    worker.datas,
+    name="MeaTabularBP",
+)

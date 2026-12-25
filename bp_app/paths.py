@@ -1,0 +1,97 @@
+"""User data paths and safe relocation of existing SQLite files."""
+
+import filecmp
+import shutil
+import sqlite3
+from contextlib import closing
+
+from .schema import READING_COLUMNS
+
+
+def verify_database(connection):
+    if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
+        raise sqlite3.DatabaseError("SQLite integrity check failed during relocation.")
+    if connection.execute("PRAGMA foreign_key_check").fetchall():
+        raise sqlite3.DatabaseError("SQLite foreign-key check failed during relocation.")
+
+
+def verify_readings_table(connection):
+    columns = tuple(
+        (row[1], row[2].upper(), row[3], row[5])
+        for row in connection.execute("PRAGMA table_info(readings)")
+    )
+    if columns != READING_COLUMNS:
+        raise sqlite3.DatabaseError("Previous database does not contain a recognized readings table.")
+
+
+def copy_backup(source, destination):
+    try:
+        output = destination.open("xb")
+    except FileExistsError:
+        if not destination.is_file() or not filecmp.cmp(source, destination, shallow=False):
+            raise FileExistsError(f"Existing backup differs; it was not overwritten: {destination}")
+        with closing(sqlite3.connect(destination.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+            verify_database(connection)
+        return
+    complete = False
+    try:
+        with output, source.open("rb") as input_file:
+            shutil.copyfileobj(input_file, output)
+        with closing(sqlite3.connect(destination.resolve().as_uri() + "?mode=ro", uri=True)) as connection:
+            verify_database(connection)
+        complete = True
+    finally:
+        if not complete:
+            destination.unlink(missing_ok=True)
+
+
+def copy_database(source, destination):
+    with closing(sqlite3.connect(source.resolve().as_uri() + "?mode=ro", uri=True)) as original:
+        verify_database(original)
+        verify_readings_table(original)
+        with destination.open("xb"):
+            pass
+        complete = False
+        try:
+            with closing(sqlite3.connect(destination)) as copied:
+                original.backup(copied)
+                verify_database(copied)
+                verify_readings_table(copied)
+            complete = True
+        finally:
+            if not complete:
+                destination.unlink(missing_ok=True)
+
+
+def prepare_database_path(home, legacy_folder):
+    folder = home / "SQLite_UserDate"
+    destination = folder / "readings.sqlite3"
+    legacy = legacy_folder / "readings.sqlite3"
+    lock = folder / ".readings-relocation.lock"
+    if legacy.exists() and not legacy.is_file():
+        raise OSError(f"Previous database path is not a file: {legacy}")
+    if not legacy.is_file():
+        if lock.exists():
+            raise OSError(f"Database relocation is already in progress or needs attention: {lock}")
+        if destination.exists() and not destination.is_file():
+            raise OSError(f"Database path is not a file: {destination}")
+        return destination
+
+    folder.mkdir(parents=True, exist_ok=True)
+    try:
+        with lock.open("x"):
+            pass
+    except FileExistsError as exc:
+        raise OSError(f"Database relocation is already in progress or needs attention: {lock}") from exc
+    try:
+        if destination.exists():
+            if not destination.is_file():
+                raise OSError(f"Database path is not a file: {destination}")
+            return destination
+        for backup in sorted(legacy_folder.glob("readings.pre-sessions-*.sqlite3")):
+            if backup.is_file():
+                copy_backup(backup, folder / backup.name)
+        copy_database(legacy, destination)
+        return destination
+    finally:
+        lock.unlink()
