@@ -177,6 +177,7 @@ class ReadingTests(unittest.TestCase):
         with (
             patch("sys.argv", ["bp_test_display.py"]),
             patch("bp_test_display.tk.Tk") as root,
+            patch("bp_test_display.set_application_icon"),
             patch("bp_test_display.prepare_database_path", side_effect=OSError("relocation failed")),
             patch("bp_test_display.messagebox.showerror") as showerror,
         ):
@@ -198,6 +199,7 @@ class ReadingTests(unittest.TestCase):
                 patch.dict("os.environ", {"LOCALAPPDATA": str(home)}),
                 patch("bp_test_display.Path.home", return_value=home),
                 patch("bp_test_display.tk.Tk"),
+                patch("bp_test_display.set_application_icon"),
                 patch("bp_test_display.ReadingDisplay") as display,
                 patch("bp_test_display.messagebox.showerror") as error,
             ):
@@ -219,6 +221,7 @@ class ReadingTests(unittest.TestCase):
                 patch.dict("os.environ", {"LOCALAPPDATA": str(home)}),
                 patch("bp_test_display.Path.home", return_value=home),
                 patch("bp_test_display.tk.Tk"),
+                patch("bp_test_display.set_application_icon"),
                 patch("bp_test_display.ReadingDisplay") as display,
                 patch("bp_test_display.cleanup_abandoned_previews", return_value=["locked preview"]),
                 patch("bp_test_display.messagebox.showwarning") as warning,

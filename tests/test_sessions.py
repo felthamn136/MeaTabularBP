@@ -294,6 +294,27 @@ class DatabaseRelocationTests(unittest.TestCase):
 
 
 class SessionDatabaseTests(unittest.TestCase):
+    def test_new_database_contains_no_user_records(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            initialize_database(database)
+            validate_current_database(database)
+            with closing(connect_database(database, read_only=True)) as connection:
+                tables = [
+                    row[0] for row in connection.execute(
+                        "SELECT name FROM sqlite_master WHERE type = 'table' "
+                        "AND name NOT LIKE 'sqlite_%'"
+                    )
+                ]
+                self.assertIn("readings", tables)
+                for table in tables:
+                    with self.subTest(table=table):
+                        quoted = table.replace('"', '""')
+                        self.assertEqual(
+                            connection.execute(f'SELECT COUNT(*) FROM "{quoted}"').fetchone()[0],
+                            0,
+                        )
+
     def test_large_valid_measurements_do_not_overflow_session_sums(self):
         with tempfile.TemporaryDirectory() as folder:
             database = Path(folder) / "readings.sqlite3"

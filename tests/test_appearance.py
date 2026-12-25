@@ -12,6 +12,7 @@ from PIL import Image, ImageChops, ImageTk
 from bp_app.appearance import (
     DARK_BACKGROUND, DARK_DISABLED, DARK_SELECT, DARK_SURFACE, DARK_TEXT, DARK_THEME, load_dark_mode, save_dark_mode,
 )
+from bp_app.branding import set_application_icon
 from bp_app.display import ReadingDisplay
 
 
@@ -22,6 +23,33 @@ def contrast(first, second):
         return sum(weight * value for weight, value in zip((0.2126, 0.7152, 0.0722), linear))
     high, low = sorted((luminance(first), luminance(second)), reverse=True)
     return (high + 0.05) / (low + 0.05)
+
+
+class ApplicationIconTests(unittest.TestCase):
+    def setUp(self):
+        self.root = tk.Tk()
+        self.root.withdraw()
+        self.addCleanup(self.root.destroy)
+
+    def test_application_icon_uses_supplied_artwork_for_window_and_children(self):
+        with patch.object(self.root, "iconphoto", wraps=self.root.iconphoto) as iconphoto:
+            set_application_icon(self.root)
+        iconphoto.assert_called_once_with(True, *self.root._application_icons)
+        icon = next(image for image in self.root._application_icons if image.width() == 64)
+        displayed = ImageTk.getimage(icon).convert("RGB")
+        path = Path(__file__).resolve().parent.parent / "bp_app" / "assets" / "mea_tabula_application_icon.png"
+        with Image.open(path) as source:
+            expected = source.convert("RGBA").resize((64, 64), Image.Resampling.LANCZOS).convert("RGB")
+        self.assertIsNone(ImageChops.difference(displayed, expected).getbbox())
+
+    def test_missing_application_icon_is_reported_without_blocking_startup(self):
+        with (
+            patch("bp_app.branding.Image.open", side_effect=OSError("icon unavailable")),
+            patch("bp_app.branding.messagebox.showwarning") as warning,
+        ):
+            set_application_icon(self.root)
+        warning.assert_called_once()
+        self.assertIn("icon unavailable", warning.call_args.args[1])
 
 
 class AppearanceTests(unittest.TestCase):

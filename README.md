@@ -50,6 +50,26 @@ python -m pip install -r .\requirements.txt -r .\omblepy\requirements.txt
 python .\bp_test_display.py
 ```
 
+## Windows test installer
+
+The test installer installs per user and includes Python, SQLite, Omblepy and
+its Python dependencies. On a new Windows profile, the app creates a database
+with no user records on first launch. Reinstallation or an upgrade preserves
+an existing database; it does not clear it. Close every copy of the app before
+installing or upgrading, and do not reopen it until setup finishes. If a database
+is found, setup first creates a checked `readings.pre-installer-*.sqlite3`
+backup alongside it; a failed backup stops setup before application files are
+installed. Setup does not create, migrate or delete the readings database.
+Uninstall removes the application but leaves the database, backups, settings
+and transfer files in place.
+
+Installer backups contain health data and are not encrypted by the app. Keep
+separate protected backups too; a backup only contains data saved when it was
+made. Restore instructions are below. The installer is a test build, is not
+code-signed, and still needs testing on a clean Windows machine. One real
+monitor reading has been transferred successfully. Windows may show an
+unsigned-publisher warning.
+
 The application opens on **Dashboard** at 1280 × 720 and can be resized. To set
 up a monitor, open **Device
 Settings**, choose its model, put the paired device into Bluetooth transfer

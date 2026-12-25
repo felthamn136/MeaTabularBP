@@ -23,7 +23,7 @@ app_assets = [
     (str(root / "bp_app" / "assets" / name), str(Path("bp_app") / "assets"))
     for name in (
         "report_logo.png", "arm.png", "heart.png", "audiocheck.net_pinknoise.wav", "user_guide.zip",
-        "mea_tabula_dashboard.png",
+        "mea_tabula_dashboard.png", "mea_tabula_application_icon.png",
     )
 ]
 
@@ -45,6 +45,7 @@ app_exe = EXE(
     exclude_binaries=True,
     name="MeaTabularBP",
     console=False,
+    icon=str(root / "bp_app" / "assets" / "mea_tabula_application_icon.ico"),
 )
 worker_exe = EXE(
     PYZ(worker.pure),

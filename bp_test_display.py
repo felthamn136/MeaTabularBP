@@ -8,6 +8,7 @@ from pathlib import Path
 import tkinter as tk
 from tkinter import messagebox
 
+from bp_app.branding import set_application_icon
 from bp_app.display import ReadingDisplay
 from bp_app.omblepy_adapter import DEVICE_ADDRESS as DEVICE_ADDRESS
 from bp_app.omblepy_adapter import download_readings as download_readings
@@ -36,6 +37,7 @@ def main():
     args = parser.parse_args()
     root = tk.Tk()
     root.withdraw()
+    set_application_icon(root)
     try:
         database = prepare_database_path(Path.home(), data_root)
         initialize_database(database)

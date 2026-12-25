@@ -322,6 +322,15 @@ worker, and its device drivers. A separate Python installation or SQLite
 server is not needed on the target Windows computer. This produces a portable
 folder, not an installer.
 
+The application window uses `bp_app\assets\mea_tabula_application_icon.png`;
+the executable and installer use the matching multi-resolution
+`bp_app\assets\mea_tabula_application_icon.ico`. If the PNG changes, regenerate
+the ICO before rebuilding:
+
+```powershell
+python -c "from PIL import Image; Image.open(r'bp_app\assets\mea_tabula_application_icon.png').convert('RGBA').save(r'bp_app\assets\mea_tabula_application_icon.ico', sizes=[(n,n) for n in (16,20,24,32,40,48,64,128,256)])"
+```
+
 The bundled `bp_app\assets\user_guide.zip` includes the source PDF, page
 images and search index. To update it after revising the guide, use an
 environment with PyMuPDF installed and run
@@ -331,6 +340,93 @@ then rebuild the application. This generation tool is not needed to run Help.
 PyInstaller builds for the operating system on which it runs. A Linux build
 must be made and tested on Linux; Linux packaging and Bluetooth transfer have
 not yet been verified.
+
+## Build the Windows test installer
+
+On 64-bit Windows, install Inno Setup 6 and the Python build dependencies above.
+From the repository root, build the portable folder and backup helper, then
+compile the installer:
+
+```powershell
+python -m PyInstaller .\MeaTabularBP.spec
+python -m PyInstaller --onefile --name MeaTabulaBackup --paths . --distpath .\dist\installer-tools --workpath .\build\installer-backup --specpath .\build .\tools\installer_backup.py
+& "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" .\installer\MeaTabula.iss
+```
+
+Use the actual path to `ISCC.exe` if installed elsewhere. The resulting
+`dist\installer\MeaTabula-Setup.exe` is an unsigned test installer, not a
+production release. The target needs 64-bit Windows 10 or later and working
+Bluetooth support for monitor transfer; it does not need a separate Python,
+SQLite or Omblepy installation.
+
+On a new Windows profile, the app creates a database with no user records on
+first launch; no database is needed in the installer. Existing databases are
+preserved on reinstall and upgrade, not cleared. The installer excludes
+SQLite/database files, CSV files and known application data JSON files from
+the application payload. Build from a clean output folder and review the
+release contents for personal data before distributing: filename exclusions
+cannot identify data hidden under other names or inside archives.
+
+Close all copies of the app before setup and do not reopen them until setup
+finishes. Setup backs up the existing primary database, or the legacy database
+if there is no primary, before installing files. It verifies the SQLite
+integrity, foreign keys and recognized readings table and aborts if backup
+fails. Backups are stored alongside the source as
+`readings.pre-installer-*.sqlite3` and contain unencrypted health data.
+Uninstall leaves the database, backups, settings and transfer files untouched.
+Keep a separate protected backup; the installer does not configure encryption.
+
+One real monitor reading has been transferred successfully. The installer
+still requires validation on a clean Windows machine. See the recovery
+instructions below before restoring a backup; setup does not automatically
+roll back the database.
+
+### Prepare a signed Windows release
+
+A release requires a publicly trusted code-signing certificate and access to
+its protected private key. The certificate provider may require a hardware
+token or a managed signing service. Do not put keys, passwords or tokens in
+the repository. A self-signed certificate is not suitable for public release.
+
+Sign the freshly built `MeaTabularBP.exe`, `OmblepyWorker.exe` and
+`MeaTabulaBackup.exe` before compiling the installer. Use SHA-256 and a
+certificate-provider-approved RFC 3161 timestamp service, and verify each
+signature with `signtool verify /pa`. Treat a signing, timestamping or
+verification warning or error as a failure. Work on copies of the build
+outputs so the unsigned test installer and portable build remain unchanged.
+
+Compile `installer\MeaTabula.iss` with `/DSignedBuild=1`, passing a compiler
+sign-tool definition named `MeaTabulaSign` via `/S`. Configure that tool for
+the certificate provider and include Inno Setup's `$f` file placeholder. Inno
+Setup then signs the installer, its temporary setup copies and uninstaller.
+Without that sign-tool definition, the signed build fails rather than falling
+back to unsigned. For example, with a certificate accessible through the
+current user's Windows certificate store, set the paths and values below to
+match the provider and prepared staging folders:
+
+```powershell
+$iscc = 'C:\path\to\ISCC.exe'
+$signtool = 'C:\path\to\signtool.exe'
+$thumbprint = '<code-signing certificate thumbprint>'
+$timestamp = '<provider RFC 3161 timestamp URL>'
+$definition = 'MeaTabulaSign=$q' + $signtool + '$q sign /fd SHA256 /sha1 ' +
+  $thumbprint + ' /tr $q' + $timestamp + '$q /td SHA256 $f'
+& $iscc '/DSignedBuild=1' "/S$definition" `
+  '/DBuildDir=C:\signing-stage\payload' `
+  '/DBackupTool=C:\signing-stage\MeaTabulaBackup.exe' `
+  '/DOutputDir=C:\signing-stage\installer' '.\installer\MeaTabula.iss'
+if ($LASTEXITCODE -ne 0) { throw 'Signed installer build failed.' }
+```
+
+The staging payload and backup helper must already be signed and verified;
+this example signs the installer components, not those input files. Provider
+hardware or cloud-signing tools may need different arguments. Verify the
+resulting installer and an installed uninstaller with `signtool verify /pa`,
+and retest installation, upgrade and uninstall on a clean Windows machine.
+Never modify signed files after verification.
+
+Signing identifies the publisher and detects changes; it does not encrypt
+user data or guarantee that Windows SmartScreen will show no warning.
 
 Readings are stored in `%USERPROFILE%\SQLite_UserDate\readings.sqlite3`
 on Windows (`~/SQLite_UserDate/readings.sqlite3` on Linux).
