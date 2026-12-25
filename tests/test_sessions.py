@@ -34,7 +34,54 @@ def create_legacy_database(database):
             connection.execute("INSERT INTO readings VALUES (?, ?, ?, ?, ?, ?)", FIRST)
 
 
+def create_v1_database(database):
+    create_legacy_database(database)
+    with closing(sqlite3.connect(database)) as connection:
+        with connection:
+            connection.execute(
+                "INSERT INTO readings (datetime, sys, dia, bpm, mov, ihb) VALUES (?, ?, ?, ?, ?, ?)",
+                SECOND,
+            )
+            connection.execute(
+                """CREATE TABLE sessions (
+                    session_id INTEGER PRIMARY KEY,
+                    session_date TEXT NOT NULL,
+                    period TEXT NOT NULL,
+                    created_utc TEXT NOT NULL
+                )"""
+            )
+            connection.execute(
+                """CREATE TABLE session_readings (
+                    reading_datetime TEXT PRIMARY KEY NOT NULL
+                        REFERENCES readings(datetime) ON UPDATE RESTRICT ON DELETE RESTRICT,
+                    session_id INTEGER NOT NULL
+                        REFERENCES sessions(session_id) ON UPDATE RESTRICT ON DELETE RESTRICT
+                )"""
+            )
+            connection.execute("CREATE INDEX session_readings_session_idx ON session_readings(session_id)")
+            connection.execute(
+                "INSERT INTO sessions VALUES (?, ?, ?, ?)",
+                (7, "2026-01-01", "morning", "2026-01-01T09:00:00Z"),
+            )
+            connection.execute("INSERT INTO session_readings VALUES (?, ?)", (FIRST[0], 7))
+            connection.execute(f"PRAGMA application_id = {APPLICATION_ID}")
+            connection.execute("PRAGMA user_version = 1")
+
+
 class DatabaseRelocationTests(unittest.TestCase):
+    def test_reading_id_migration_backup_is_copied_during_relocation(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            legacy = home / "old"
+            legacy.mkdir()
+            source = legacy / "readings.sqlite3"
+            create_v1_database(source)
+            initialize_database(source)
+            backup = next(legacy.glob("readings.pre-reading-id-*.sqlite3"))
+            destination = prepare_database_path(home, legacy)
+            self.assertEqual((destination.parent / backup.name).read_bytes(), backup.read_bytes())
+            self.assertEqual(len(load_archive(destination)), 2)
+
     def test_existing_database_and_backups_are_preserved(self):
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder)
@@ -154,13 +201,128 @@ class DatabaseRelocationTests(unittest.TestCase):
             with closing(sqlite3.connect(source)) as connection:
                 self.assertEqual(connection.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
                 with connection:
-                    connection.execute("INSERT INTO readings VALUES (?, ?, ?, ?, ?, ?)", SECOND)
+                    connection.execute(
+                        "INSERT INTO readings (datetime, sys, dia, bpm, mov, ihb) VALUES (?, ?, ?, ?, ?, ?)",
+                        SECOND,
+                    )
                 self.assertTrue(source.with_name(source.name + "-wal").exists())
                 destination = prepare_database_path(home, legacy)
                 self.assertEqual(len(load_archive(destination)), 2)
 
 
 class SessionDatabaseTests(unittest.TestCase):
+    def test_v1_migration_adds_stable_reading_ids_and_preserves_sessions(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            create_v1_database(database)
+            initialize_database(database)
+            with closing(connect_database(database)) as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
+                columns = list(connection.execute("PRAGMA table_info(readings)"))
+                self.assertEqual((columns[0][1], columns[0][2], columns[0][5]), ("reading_id", "INTEGER", 1))
+                ids = dict(connection.execute("SELECT datetime, reading_id FROM readings"))
+                self.assertEqual(len(set(ids.values())), 2)
+                self.assertTrue(all(isinstance(value, int) and value > 0 for value in ids.values()))
+                self.assertEqual(
+                    connection.execute("SELECT reading_id, session_id FROM session_readings").fetchall(),
+                    [(ids[FIRST[0]], 7)],
+                )
+                self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
+            self.assertEqual(list_session_summaries(database), [(7, "2026-01-01", "morning", 1, 130, 60, 56, "single")])
+            _, added, duplicates, conflicts = archive_readings(
+                database, [FIRST, (FIRST[0], "145", "95", "80", "1", "0")]
+            )
+            self.assertEqual((added, duplicates, conflicts), (0, 1, 1))
+            with closing(connect_database(database)) as connection:
+                self.assertEqual(dict(connection.execute("SELECT datetime, reading_id FROM readings")), ids)
+            backup = list(Path(folder).glob("readings.pre-reading-id-*.sqlite3"))
+            self.assertEqual(len(backup), 1)
+            with closing(sqlite3.connect(backup[0])) as connection:
+                self.assertEqual(connection.execute("PRAGMA integrity_check").fetchone()[0], "ok")
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 1)
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM readings").fetchone()[0], 2)
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM session_readings").fetchone()[0], 1)
+            unassign_reading(database, 7, FIRST[0])
+            assign_readings(database, 7, [FIRST[0], SECOND[0]])
+            self.assertEqual(list_session_summaries(database)[0][3:7], (2, 262, 125, 116))
+
+    def test_v1_migration_backup_failure_preserves_database(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            create_v1_database(database)
+            with patch("bp_app.schema.backup_v1_database", side_effect=OSError("backup failed")):
+                with self.assertRaisesRegex(OSError, "backup failed"):
+                    initialize_database(database)
+            with closing(sqlite3.connect(database)) as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 1)
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM readings").fetchone()[0], 2)
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM session_readings").fetchone()[0], 1)
+
+    def test_v1_migration_failure_rolls_back_schema_and_data(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            create_v1_database(database)
+
+            def fail_migration(connection):
+                connection.execute("ALTER TABLE readings RENAME TO interrupted_readings")
+                raise sqlite3.OperationalError("migration interrupted")
+
+            with patch("bp_app.schema.migrate_v1_to_v2", side_effect=fail_migration):
+                with self.assertRaisesRegex(sqlite3.OperationalError, "migration interrupted"):
+                    initialize_database(database)
+            with closing(sqlite3.connect(database)) as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 1)
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM readings").fetchone()[0], 2)
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM session_readings").fetchone()[0], 1)
+                self.assertIsNone(connection.execute(
+                    "SELECT name FROM sqlite_master WHERE name='interrupted_readings'"
+                ).fetchone())
+            self.assertEqual(len(list(Path(folder).glob("readings.pre-reading-id-*.sqlite3"))), 1)
+
+    def test_v1_migration_rejects_broken_session_references(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            create_v1_database(database)
+            with closing(sqlite3.connect(database)) as connection:
+                with connection:
+                    connection.execute("INSERT INTO session_readings VALUES (?, ?)", ("missing", 7))
+            with self.assertRaisesRegex(sqlite3.DatabaseError, "foreign-key check failed"):
+                initialize_database(database)
+            with closing(sqlite3.connect(database)) as connection:
+                self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 1)
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM session_readings").fetchone()[0], 2)
+
+    def test_concurrent_v1_migrations_create_one_backup(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            create_v1_database(database)
+            barrier = threading.Barrier(2)
+
+            def initialize():
+                barrier.wait(timeout=5)
+                initialize_database(database)
+
+            with ThreadPoolExecutor(max_workers=2) as executor:
+                list(executor.map(lambda _: initialize(), range(2)))
+            self.assertEqual(len(list(Path(folder).glob("readings.pre-reading-id-*.sqlite3"))), 1)
+            self.assertEqual(len(load_archive(database)), 2)
+            self.assertEqual(list_session_summaries(database)[0][3], 1)
+
+    def test_v1_migration_backup_includes_uncheckpointed_wal(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            create_v1_database(database)
+            with closing(sqlite3.connect(database)) as connection:
+                self.assertEqual(connection.execute("PRAGMA journal_mode=WAL").fetchone()[0], "wal")
+                with connection:
+                    connection.execute("INSERT INTO readings VALUES (?, ?, ?, ?, ?, ?)", SINGLE)
+                self.assertTrue(database.with_name(database.name + "-wal").exists())
+                initialize_database(database)
+            backup = next(Path(folder).glob("readings.pre-reading-id-*.sqlite3"))
+            with closing(sqlite3.connect(backup)) as connection:
+                self.assertEqual(connection.execute("SELECT COUNT(*) FROM readings").fetchone()[0], 3)
+            self.assertEqual(len(load_archive(database)), 3)
+
     def test_existing_database_is_backed_up_and_migrated_without_losing_readings(self):
         with tempfile.TemporaryDirectory() as folder:
             database = Path(folder) / "readings.sqlite3"
@@ -213,6 +375,8 @@ class SessionDatabaseTests(unittest.TestCase):
             with closing(connect_database(database)) as connection:
                 self.assertEqual(connection.execute("PRAGMA foreign_keys").fetchone()[0], 1)
                 with self.assertRaises(sqlite3.IntegrityError):
+                    connection.execute("INSERT INTO session_readings VALUES (NULL, ?)", (morning,))
+                with self.assertRaises(sqlite3.IntegrityError):
                     connection.execute("DELETE FROM sessions WHERE session_id = ?", (morning,))
                 with self.assertRaises(sqlite3.IntegrityError):
                     connection.execute("DELETE FROM readings WHERE datetime = ?", (FIRST[0],))
@@ -228,6 +392,23 @@ class SessionDatabaseTests(unittest.TestCase):
             assign_readings(database, evening, [FIRST[0]])
             self.assertEqual(len(load_archive(database)), 2)
             self.assertEqual([row[3] for row in list_session_summaries(database)], [0, 1])
+
+    def test_reading_ids_are_not_reused_after_deletion(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            archive_readings(database, [FIRST, SECOND])
+            with closing(connect_database(database)) as connection:
+                last_id = connection.execute(
+                    "SELECT reading_id FROM readings WHERE datetime = ?", (SECOND[0],)
+                ).fetchone()[0]
+                with connection:
+                    connection.execute("DELETE FROM readings WHERE datetime = ?", (SECOND[0],))
+            archive_readings(database, [SINGLE])
+            with closing(connect_database(database)) as connection:
+                new_id = connection.execute(
+                    "SELECT reading_id FROM readings WHERE datetime = ?", (SINGLE[0],)
+                ).fetchone()[0]
+            self.assertGreater(new_id, last_id)
 
     def test_concurrent_assignments_cannot_share_a_reading(self):
         with tempfile.TemporaryDirectory() as folder:

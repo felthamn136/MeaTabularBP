@@ -10,12 +10,16 @@ planned but has not yet been tested.
 
 ## Current features
 
-- View saved measurements newest or oldest first, including the device's raw
-  movement and irregular-heartbeat flags.
-- Filter history by today, the last 7 or 30 calendar days, or all readings.
-  Custom dates are not yet available.
+- View saved measurements newest or oldest first, including movement and
+  heartbeat indicators and the device's raw flags in the selected details.
+- Filter history by today, the last 7 or 30 calendar days, all readings, or
+  an inclusive custom date range entered manually or selected with calendars.
 - Transfer readings from an already-paired monitor. Existing readings are
   never overwritten; conflicting timestamps are reported.
+- Give each reading a persistent numeric ID; timestamps remain unique for
+  the current import duplicate check.
+- Add, edit or delete one optional note per reading, with a metadata-only
+  audit trail and protection against conflicting edits.
 - Store morning and evening sessions and their reading assignments in the
   database. The session-management interface is not yet implemented.
 
@@ -63,6 +67,9 @@ test suite.
 - `docs/`: detailed setup and build documentation.
 - `omblepy/`: the Omblepy Git submodule.
 - `dist/`: generated standalone builds, excluded from Git.
+
+The VS Code workspace settings exclude generated `dist/` and `build/`
+folders from Pylance analysis; the builds remain available to run.
 
 For detailed setup, database migration, application structure, and standalone
 Windows build instructions, see [BP Test Display.md](<docs/BP Test Display.md>).

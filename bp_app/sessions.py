@@ -1,5 +1,6 @@
 """Explicit session creation, assignment and summary queries."""
 
+import sqlite3
 from contextlib import closing
 from datetime import date
 
@@ -34,10 +35,16 @@ def assign_readings(database, session_id, timestamps):
     initialize_database(database)
     with closing(connect_database(database)) as connection:
         with connection:
-            connection.executemany(
-                "INSERT INTO session_readings (reading_datetime, session_id) VALUES (?, ?)",
-                ((timestamp, session_id) for timestamp in timestamps),
-            )
+            for timestamp in timestamps:
+                reading = connection.execute(
+                    "SELECT reading_id FROM readings WHERE datetime = ?", (timestamp,)
+                ).fetchone()
+                if reading is None:
+                    raise sqlite3.IntegrityError("The selected reading does not exist.")
+                connection.execute(
+                    "INSERT INTO session_readings (reading_id, session_id) VALUES (?, ?)",
+                    (reading[0], session_id),
+                )
 
 
 def unassign_reading(database, session_id, timestamp):
@@ -47,7 +54,9 @@ def unassign_reading(database, session_id, timestamp):
     with closing(connect_database(database)) as connection:
         with connection:
             cursor = connection.execute(
-                "DELETE FROM session_readings WHERE reading_datetime = ? AND session_id = ?",
+                """DELETE FROM session_readings
+                   WHERE reading_id = (SELECT reading_id FROM readings WHERE datetime = ?)
+                   AND session_id = ?""",
                 (timestamp, session_id),
             )
             if cursor.rowcount != 1:
@@ -70,7 +79,7 @@ def list_session_summaries(database):
                       END
                FROM sessions AS s
                LEFT JOIN session_readings AS sr ON sr.session_id = s.session_id
-               LEFT JOIN readings AS r ON r.datetime = sr.reading_datetime
+               LEFT JOIN readings AS r ON r.reading_id = sr.reading_id
                GROUP BY s.session_id, s.session_date, s.period
                ORDER BY s.session_date, s.session_id"""
         ).fetchall()

@@ -5,7 +5,7 @@ import shutil
 import sqlite3
 from contextlib import closing
 
-from .schema import READING_COLUMNS
+from .schema import CURRENT_READING_COLUMNS, READING_COLUMNS
 
 
 def verify_database(connection):
@@ -20,7 +20,7 @@ def verify_readings_table(connection):
         (row[1], row[2].upper(), row[3], row[5])
         for row in connection.execute("PRAGMA table_info(readings)")
     )
-    if columns != READING_COLUMNS:
+    if columns not in (READING_COLUMNS, CURRENT_READING_COLUMNS):
         raise sqlite3.DatabaseError("Previous database does not contain a recognized readings table.")
 
 
@@ -88,9 +88,12 @@ def prepare_database_path(home, legacy_folder):
             if not destination.is_file():
                 raise OSError(f"Database path is not a file: {destination}")
             return destination
-        for backup in sorted(legacy_folder.glob("readings.pre-sessions-*.sqlite3")):
-            if backup.is_file():
-                copy_backup(backup, folder / backup.name)
+        for pattern in (
+            "readings.pre-sessions-*.sqlite3", "readings.pre-reading-id-*.sqlite3", "readings.pre-notes-*.sqlite3"
+        ):
+            for backup in sorted(legacy_folder.glob(pattern)):
+                if backup.is_file():
+                    copy_backup(backup, folder / backup.name)
         copy_database(legacy, destination)
         return destination
     finally:
