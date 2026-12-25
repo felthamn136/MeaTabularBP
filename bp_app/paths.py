@@ -89,7 +89,11 @@ def prepare_database_path(home, legacy_folder):
                 raise OSError(f"Database path is not a file: {destination}")
             return destination
         for pattern in (
-            "readings.pre-sessions-*.sqlite3", "readings.pre-reading-id-*.sqlite3", "readings.pre-notes-*.sqlite3"
+            "readings.pre-sessions-*.sqlite3", "readings.pre-reading-id-*.sqlite3",
+            "readings.pre-notes-*.sqlite3", "readings.pre-targets-*.sqlite3",
+            "readings.pre-session-lifecycle-*.sqlite3", "readings.pre-personal-details-*.sqlite3",
+            "readings.pre-gp-details-*.sqlite3", "readings.pre-gp-name-*.sqlite3",
+            "readings.pre-medication-*.sqlite3", "readings.pre-manual-readings-*.sqlite3",
         ):
             for backup in sorted(legacy_folder.glob(pattern)):
                 if backup.is_file():

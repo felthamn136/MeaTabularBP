@@ -6,22 +6,36 @@ import re
 import sqlite3
 import subprocess
 import threading
+from collections import deque
 from datetime import date, datetime, timedelta
 from pathlib import Path
 import tkinter as tk
-from tkinter import filedialog, messagebox, ttk
+from tkinter import filedialog, font, messagebox, ttk
 from typing import Optional, Tuple
 
-from .date_picker import DatePicker
+from .dashboard import Dashboard
+from .date_picker import DatePicker, format_custom_date
+from .manual_entry_view import ManualEntryDialog
+from .medication_view import MedicationRegister
 from .notes import NoteConflictError, NoteSnapshot, delete_note, load_note, save_note
 from .omblepy_adapter import DEVICE_ADDRESS
 from .readings import FIELDS
+from .report_view import ReportDialog
 from .service import transfer_readings
+from .session_view import MeasurementSessions
+from .sessions import list_session_readings
+from .settings import Settings
+from .statistics_view import MeasurementStatistics
 from .storage import load_archive
+from .sync_log import append_sync_error, sync_log_path
+from .targets import load_targets
 
 
 PERIOD_DAYS = {"1 day": 1, "7 Days": 7, "30 Days": 30}
+PERIOD_OPTIONS = (*PERIOD_DAYS, "Custom", "All Readings")
+DASHBOARD_PERIOD_OPTIONS = ("24 Hrs", *PERIOD_OPTIONS[1:])
 SORT_OPTIONS = ("Newest first", "Oldest first")
+TRANSFER_PROGRESS = object()
 
 
 def parse_custom_date(value):
@@ -34,11 +48,9 @@ def parse_custom_date(value):
         raise ValueError("Enter valid calendar dates in DD/MM/YYYY format.") from exc
 
 
-def format_custom_date(value):
-    return f"{value.day:02d}/{value.month:02d}/{value.year:04d}"
-
-
 def format_device_flag(value, detected):
+    if value == "":
+        return "Not recorded"
     value = str(value)
     if value == "1":
         return detected
@@ -59,9 +71,224 @@ def create_calendar_icon(root, color):
     return image
 
 
+def center_window(window, parent):
+    parent.update_idletasks()
+    window.update_idletasks()
+    x = parent.winfo_rootx() + (parent.winfo_width() - window.winfo_reqwidth()) // 2
+    y = parent.winfo_rooty() + (parent.winfo_height() - window.winfo_reqheight()) // 2
+    window.geometry(f"{x:+d}{y:+d}")
+    window.deiconify()
+    window.update_idletasks()
+    x += round(parent.winfo_rootx() + parent.winfo_width() / 2 - window.winfo_rootx() - window.winfo_width() / 2)
+    y += round(parent.winfo_rooty() + parent.winfo_height() / 2 - window.winfo_rooty() - window.winfo_height() / 2)
+    window.geometry(f"{x:+d}{y:+d}")
+
+
+def describe_transfer_error(error, stage):
+    if isinstance(error, subprocess.TimeoutExpired):
+        return (
+            "The transfer timed out before it finished. Check that Bluetooth is on, the monitor is nearby "
+            "and in transfer mode, then try again."
+        )
+    if stage == "saving" and isinstance(error, (sqlite3.Error, OSError)):
+        return (
+            "The readings were received, but they could not be saved. Check that the data folder is accessible "
+            "and not in use, then try again. Previously saved readings have not been overwritten."
+        )
+    if isinstance(error, PermissionError):
+        return (
+            "A permission problem interrupted synchronisation. Check access to the Omblepy folder and Bluetooth, "
+            "then try again."
+        )
+    if isinstance(error, FileNotFoundError):
+        return (
+            "A file needed for synchronisation could not be found. Check the Omblepy folder in Device Transfer, "
+            "then try again."
+        )
+    if isinstance(error, (csv.Error, UnicodeError, ValueError)):
+        return "The transferred data could not be read. Please try synchronising again and check the technical details."
+    details = str(error).lower()
+    if "not a valid mac address or uuid" in details:
+        return "The monitor's Bluetooth address is not valid. Check the address in Device Transfer and try again."
+    if "modulenotfounderror" in details or "importerror" in details:
+        return "A component needed for synchronisation could not be loaded. Check the Omblepy setup and dependencies."
+    if "bleakdevicenotfounderror" in details or "not advertising within" in details:
+        return (
+            "The monitor could not be found. Check that Bluetooth is on, the monitor is nearby and in transfer mode, "
+            "and its address in Device Transfer is correct."
+        )
+    return (
+        "The monitor could not be synchronised. Check that it is paired, nearby and in transfer mode, "
+        "and that Bluetooth is on. If the problem continues, check the technical details."
+    )
+
+
+class SyncErrorDialog(tk.Toplevel):
+    def __init__(self, parent, message, details, log_path, view_log, closed):
+        super().__init__(parent)
+        self.withdraw()
+        self.transient(parent)
+        self.title("Synchronisation problem")
+        self.resizable(False, False)
+        self.closed = closed
+        self.message = message
+        self.details = details
+        content = ttk.Frame(self, padding=16)
+        content.pack(fill="both", expand=True)
+        ttk.Label(content, text="We couldn't synchronise", font=("TkDefaultFont", 11, "bold")).pack(
+            anchor="w", pady=(0, 10)
+        )
+        ttk.Label(content, text=message, wraplength=430, justify="left").pack(anchor="w")
+        ttk.Label(content, text=f"Error log: {log_path}", wraplength=430, justify="left").pack(
+            anchor="w", pady=(10, 0)
+        )
+        self.details_frame = ttk.Frame(content)
+        text = tk.Text(self.details_frame, width=58, height=6, wrap="word")
+        scroll = ttk.Scrollbar(self.details_frame, orient="vertical", command=text.yview)
+        text.configure(yscrollcommand=scroll.set)
+        text.insert("1.0", details)
+        text.configure(state="disabled")
+        text.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        actions = ttk.Frame(content)
+        actions.pack(fill="x", pady=(14, 0))
+        self.details_button = ttk.Button(actions, text="Show technical details", command=self.toggle_details)
+        self.details_button.pack(side="left", padx=(0, 8))
+        self.log_button = ttk.Button(actions, text="View error log", command=view_log)
+        self.log_button.pack(side="left", padx=(0, 8))
+        self.close_button = ttk.Button(actions, text="Close", command=self.close)
+        self.close_button.pack(side="left")
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        center_window(self, parent)
+        self.grab_set()
+
+    def toggle_details(self):
+        if self.details_frame.winfo_manager():
+            self.details_frame.pack_forget()
+            self.details_button.configure(text="Show technical details")
+        else:
+            self.details_frame.pack(fill="both", expand=True, pady=(10, 0), before=self.details_button.master)
+            self.details_button.configure(text="Hide technical details")
+        center_window(self, self.master)
+
+    def close(self):
+        self.grab_release()
+        self.closed()
+        self.destroy()
+
+
+class SyncLogDialog(tk.Toplevel):
+    def __init__(self, parent, path, text, closed):
+        super().__init__(parent)
+        self.withdraw()
+        self.transient(parent)
+        self.title("Synchronisation error log")
+        self.closed = closed
+        content = ttk.Frame(self, padding=12)
+        content.pack(fill="both", expand=True)
+        ttk.Label(content, text=f"Most recent 200 entries: {path}", wraplength=600).pack(anchor="w", pady=(0, 6))
+        body = ttk.Frame(content)
+        body.pack(fill="both", expand=True)
+        self.output = tk.Text(body, width=80, height=15, wrap="word")
+        scroll = ttk.Scrollbar(body, orient="vertical", command=self.output.yview)
+        self.output.configure(yscrollcommand=scroll.set)
+        self.output.insert("1.0", text)
+        self.output.configure(state="disabled")
+        self.output.pack(side="left", fill="both", expand=True)
+        scroll.pack(side="right", fill="y")
+        self.close_button = ttk.Button(content, text="Close", command=self.close)
+        self.close_button.pack(anchor="e", pady=(8, 0))
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        center_window(self, parent)
+        self.grab_set()
+
+    def close(self):
+        self.grab_release()
+        self.closed()
+        self.destroy()
+
+
+class SyncDialog(tk.Toplevel):
+    def __init__(self, parent, start, view_log, closed):
+        super().__init__(parent)
+        self.withdraw()
+        self.transient(parent)
+        self.title("Synchronise device")
+        self.resizable(False, False)
+        self.closed = closed
+        self.in_progress = False
+        self.status = tk.StringVar(master=self, value="When the monitor is ready, select Start synchronisation.")
+        content = ttk.Frame(self, padding=16)
+        content.pack(fill="both", expand=True)
+        ttk.Label(content, text="Synchronise your blood pressure monitor", font=("TkDefaultFont", 11, "bold")).pack(
+            anchor="w", pady=(0, 10)
+        )
+        ttk.Label(
+            content,
+            text="1. Make sure your monitor is paired with this computer.\n"
+                 "2. Put the monitor in its Bluetooth transfer mode.\n"
+                 "3. Select Start synchronisation and wait for it to finish.\n\n"
+                 "To change the Bluetooth address or Omblepy folder, use Device Transfer.",
+            justify="left", wraplength=430,
+        ).pack(anchor="w")
+        self.progress = ttk.Progressbar(content, mode="determinate", maximum=4, length=430)
+        self.progress.pack(fill="x", pady=(14, 8))
+        ttk.Label(content, textvariable=self.status, wraplength=430, justify="left").pack(anchor="w")
+        actions = ttk.Frame(content)
+        actions.pack(anchor="e", pady=(14, 0))
+        self.start_button = ttk.Button(actions, text="Start synchronisation", command=start)
+        self.start_button.pack(side="left", padx=(0, 8))
+        self.log_button = ttk.Button(actions, text="View error log", command=view_log)
+        self.log_button.pack(side="left", padx=(0, 8))
+        self.close_button = ttk.Button(actions, text="Close", command=self.close)
+        self.close_button.pack(side="left")
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        center_window(self, parent)
+
+    def begin(self):
+        self.in_progress = True
+        self.start_button.configure(state="disabled")
+        self.log_button.configure(state="disabled")
+        self.close_button.configure(state="disabled")
+        self.show_stage("reading")
+
+    def show_stage(self, stage):
+        steps = {
+            "reading": (1, "Reading from the monitor. Please keep it nearby; this may take a minute."),
+            "saving": (2, "Readings received. Saving measurements..."),
+            "updating": (3, "Readings saved. Updating the display..."),
+        }
+        value, message = steps[stage]
+        self.progress.configure(value=value)
+        self.status.set(message)
+
+    def finish(self, message, success):
+        self.progress.configure(value=4 if success else 0)
+        self.in_progress = False
+        self.start_button.configure(state="normal")
+        self.log_button.configure(state="normal")
+        self.close_button.configure(state="normal")
+        self.status.set(message)
+
+    def close(self):
+        if self.in_progress:
+            messagebox.showinfo(
+                "Synchronisation in progress", "Please wait for synchronisation to finish.", parent=self
+            )
+            return
+        self.closed()
+        self.destroy()
+
+
 class ReadingDisplay:
     def __init__(self, root, folder, data_folder, database):
         self.root = root
+        self.section_heading_font = font.Font(root=root, font="TkDefaultFont")
+        heading_size = self.section_heading_font.cget("size")
+        self.section_heading_font.configure(
+            size=heading_size + 1 if heading_size > 0 else heading_size - 2, weight="bold"
+        )
+        ttk.Style(root).configure("TLabelframe.Label", font=self.section_heading_font)
         self.folder = tk.StringVar(value=str(folder) if folder else "")
         self.data_folder = data_folder
         self.database = database
@@ -76,6 +303,11 @@ class ReadingDisplay:
         self.to_date = tk.StringVar()
         self.results = queue.Queue()
         self.busy = False
+        self.sync_dialog: Optional[SyncDialog] = None
+        self.sync_error_dialog: Optional[SyncErrorDialog] = None
+        self.sync_log_dialog: Optional[SyncLogDialog] = None
+        self.manual_entry_dialog = None
+        self.download_stage = "reading"
         self.note_snapshot: Optional[NoteSnapshot] = None
         self.note_item: Optional[str] = None
         self.note_timestamp: Optional[str] = None
@@ -92,22 +324,37 @@ class ReadingDisplay:
 
         self.tabs = ttk.Notebook(root)
         self.tabs.pack(fill="both", expand=True, padx=10, pady=(10, 0))
-        self.tabs.add(ttk.Frame(self.tabs), text="Dashboard", state="disabled")
+        self.dashboard = Dashboard(
+            self.tabs, DASHBOARD_PERIOD_OPTIONS, self.calendar_icons, self.open_calendar,
+            lambda: load_archive(self.database), parse_custom_date, format_custom_date,
+            lambda: load_targets(self.database).targets,
+            lambda period: list_session_readings(self.database, period),
+            self.open_sync, lambda: self.tabs.select(self.statistics), self.open_report, self.open_manual_entry,
+        )
+        self.tabs.add(self.dashboard, text="Dashboard")
         history = ttk.Frame(self.tabs, padding=8)
         self.tabs.add(history, text="Measurement History")
-        for label in ("Measurement Sessions", "Statistics", "Medication Register", "Settings"):
-            self.tabs.add(ttk.Frame(self.tabs), text=label, state="disabled")
+        self.measurement_sessions = MeasurementSessions(
+            self.tabs, self.database, self.open_calendar, parse_custom_date, self.calendar_icons,
+        )
+        self.tabs.add(self.measurement_sessions, text="Measurement Sessions")
+        self.statistics = MeasurementStatistics(self.tabs, self.load_statistics_measurements)
+        self.tabs.add(self.statistics, text="Statistics")
+        self.medication_register = MedicationRegister(self.tabs, self.database, parse_custom_date, center_window)
+        self.tabs.add(self.medication_register, text="Medication Register")
+        self.settings = Settings(self.tabs, self.database)
+        self.tabs.add(self.settings, text="Settings")
         transfer = ttk.Frame(self.tabs, padding=10)
         self.tabs.add(transfer, text="Device Transfer")
-        self.tabs.select(history)
+        self.tabs.select(self.dashboard)
         self.history_tab = str(history)
-        self.active_tab = str(history)
+        self.active_tab = str(self.dashboard)
         self.tabs.bind("<<NotebookTabChanged>>", self.change_tab)
 
         filters = ttk.LabelFrame(history, text="Measurement date range", padding=8)
-        filters.pack(fill="x")
+        filters.pack(fill="x", pady=(0, 4))
         self.range_dropdown = ttk.Combobox(
-            filters, values=(*PERIOD_DAYS, "Custom", "All Readings"), width=20, state="readonly"
+            filters, values=PERIOD_OPTIONS, width=20, state="readonly"
         )
         self.range_dropdown.set(self.selected_range)
         self.range_dropdown.bind("<<ComboboxSelected>>", self.change_range)
@@ -165,27 +412,27 @@ class ReadingDisplay:
         )
 
         details = ttk.LabelFrame(history, text="Selected measurement (read-only)", padding=8)
-        details.pack(fill="x", pady=(0, 8))
+        details.pack(fill="x", pady=(0, 12))
         ttk.Label(details, textvariable=self.selected_details, wraplength=1100).pack(anchor="w")
 
         notes = ttk.LabelFrame(history, text="Optional measurement note", padding=8)
         notes.pack(fill="x")
         ttk.Label(notes, text="Select a measurement to add or edit its note.").pack(anchor="w")
-        self.note_entry = tk.Text(notes, height=2, state="disabled")
+        self.note_entry = tk.Text(notes, height=4, state="disabled")
         self.note_entry.pack(fill="x", pady=5)
         self.note_entry.bind("<<Modified>>", self.note_modified)
         note_buttons = ttk.Frame(notes)
         note_buttons.pack(anchor="w")
         self.note_save_button = ttk.Button(note_buttons, text="Save Note", state="disabled", command=self.save_current_note)
-        self.note_save_button.pack(side="left", padx=(0, 5))
+        self.note_save_button.pack(side="left", padx=(0, 8))
         self.note_cancel_button = ttk.Button(
             note_buttons, text="Cancel Changes", state="disabled", command=self.cancel_note_changes
         )
-        self.note_cancel_button.pack(side="left", padx=(0, 5))
+        self.note_cancel_button.pack(side="left", padx=(0, 8))
         self.note_delete_button = ttk.Button(
             note_buttons, text="Delete Note", state="disabled", command=self.delete_current_note
         )
-        self.note_delete_button.pack(side="left", padx=(0, 5))
+        self.note_delete_button.pack(side="left")
 
         controls = ttk.Frame(transfer)
         controls.pack(fill="x")
@@ -212,9 +459,12 @@ class ReadingDisplay:
             shown = self.show_rows(rows)
         except (OSError, sqlite3.Error, ValueError) as exc:
             self.status.set("Could not load the readings database.")
+            self.dashboard.summary_text.set("Could not load readings. Reopen Dashboard to retry.")
+            self.dashboard.target_status.set("Personal ranges unavailable; reopen Dashboard to retry.")
             messagebox.showerror("Could not load readings", str(exc))
         else:
             self.status.set(f"Showing {shown} of {len(rows)} saved readings. Activate the monitor when ready.")
+            self.dashboard.refresh()
 
     def release_calendar_icons(self, event):
         if event.widget is self.root:
@@ -225,7 +475,7 @@ class ReadingDisplay:
         if folder:
             self.folder.set(folder)
 
-    def show_rows(self, rows):
+    def filter_history_rows(self, rows):
         days = PERIOD_DAYS.get(self.selected_range)
         today = date.today()
         if self.selected_range == "Custom":
@@ -235,12 +485,25 @@ class ReadingDisplay:
         else:
             start = today - timedelta(days=days - 1) if days is not None else None
             end = today
-        display_rows = []
-        ordered_rows = reversed(rows) if self.selected_sort == "Newest first" else iter(rows)
-        for row in ordered_rows:
+        for row in rows:
             timestamp = datetime.strptime(row[0], "%Y-%m-%d %H:%M:%S")
             if start is not None and not start <= timestamp.date() <= end:
                 continue
+            yield row, timestamp
+
+    def load_statistics_measurements(self):
+        rows = [row for row, _ in self.filter_history_rows(load_archive(self.database))]
+        if self.selected_range == "Custom":
+            start, end = self.custom_range
+            period = f"{format_custom_date(start)} - {format_custom_date(end)}"
+        else:
+            period = "All measurements" if self.selected_range == "All Readings" else self.selected_range
+        return rows, period
+
+    def show_rows(self, rows):
+        display_rows = []
+        ordered_rows = reversed(rows) if self.selected_sort == "Newest first" else iter(rows)
+        for row, timestamp in self.filter_history_rows(ordered_rows):
             display_rows.append((
                 timestamp.strftime("%d/%m/%Y %H:%M:%S"), *row[1:],
                 format_device_flag(row[4], "Movement detected"),
@@ -277,6 +540,27 @@ class ReadingDisplay:
             self.from_entry, self.to_entry, self.from_calendar_button, self.to_calendar_button, self.apply_button
         ):
             control.configure(state=state)
+
+    def open_report(self):
+        self.report_dialog = ReportDialog(
+            self.root, self.database, parse_custom_date, center_window, self.calendar_icons,
+        )
+
+    def open_manual_entry(self):
+        if self.manual_entry_dialog is not None and self.manual_entry_dialog.winfo_exists():
+            self.manual_entry_dialog.lift()
+            return
+        self.manual_entry_dialog = ManualEntryDialog(
+            self.root, self.database, parse_custom_date, center_window, self.manual_entries_saved, self.calendar_icons,
+        )
+
+    def manual_entries_saved(self, _count):
+        if self.note_is_dirty():
+            self.transfer_refresh_deferred = True
+            self.status.set("Manual measurements saved. History will refresh after you save or cancel the note.")
+        else:
+            self.refresh_history()
+        self.dashboard.refresh()
 
     def open_calendar(self, variable):
         text = variable.get().strip()
@@ -361,10 +645,11 @@ class ReadingDisplay:
         self.note_timestamp = stored_timestamp
         self.note_snapshot = snapshot
         self.set_note_text(snapshot.text)
-        self.selected_details.set(
-            f"{timestamp}   |   {systolic}/{diastolic} mmHg   |   Pulse: {pulse} bpm   |   "
-            f"Movement flag: {movement}   |   Irregular heartbeat flag: {irregular}"
-        )
+        prefix = f"{timestamp}   |   {systolic}/{diastolic} mmHg   |   Pulse: {pulse} bpm   |   "
+        if movement == "" and irregular == "":
+            self.selected_details.set(prefix + "Manually entered   |   Device flags: not recorded")
+        else:
+            self.selected_details.set(prefix + f"Movement flag: {movement}   |   Irregular heartbeat flag: {irregular}")
 
     def restore_note_selection(self):
         if self.note_item and self.table.exists(self.note_item):
@@ -479,72 +764,196 @@ class ReadingDisplay:
         if self.active_tab == self.history_tab and not self.confirm_note_changes():
             self.tabs.select(self.active_tab)
             return
+        if self.active_tab == str(self.settings) and not self.settings.confirm_changes():
+            self.tabs.select(self.active_tab)
+            return
         self.active_tab = selected
+        if selected == str(self.dashboard):
+            self.dashboard.refresh()
+        elif selected == str(self.measurement_sessions):
+            self.measurement_sessions.refresh()
+        elif selected == str(self.statistics):
+            self.statistics.refresh()
+        elif selected == str(self.medication_register):
+            self.medication_register.refresh()
+        elif selected == str(self.settings):
+            self.settings.open()
+
+    def open_sync(self):
+        if self.sync_dialog is not None:
+            self.sync_dialog.lift()
+            return
+        self.sync_dialog = SyncDialog(self.root, self.start_download, self.show_sync_log, self.clear_sync_dialog)
+        if self.busy:
+            self.sync_dialog.begin()
+            self.sync_dialog.show_stage(self.download_stage)
+
+    def clear_sync_dialog(self):
+        self.sync_dialog = None
+
+    def show_sync_error(self, message, error, stage):
+        try:
+            path = append_sync_error(self.database, stage, error, message)
+        except (OSError, UnicodeError, ValueError) as log_error:
+            path = sync_log_path(self.database)
+            message += f"\n\nThe error log could not be written: {log_error}"
+        self.sync_error_dialog = SyncErrorDialog(
+            self.root, message, str(error) or type(error).__name__, path, self.show_sync_log, self.clear_sync_error
+        )
+
+    def clear_sync_error(self):
+        self.sync_error_dialog = None
+        if self.sync_dialog is not None:
+            self.sync_dialog.lift()
+            self.sync_dialog.focus_set()
+
+    def show_sync_log(self):
+        if self.sync_log_dialog is not None:
+            self.sync_log_dialog.lift()
+            return
+        path = sync_log_path(self.database)
+        try:
+            with path.open("r", encoding="utf-8") as log:
+                text = "".join(deque(log, maxlen=200))
+            if not text:
+                text = "No synchronisation errors have been recorded."
+        except FileNotFoundError:
+            text = "No synchronisation errors have been recorded."
+        except (OSError, UnicodeError) as exc:
+            text = f"Could not read the error log: {exc}"
+        self.sync_log_dialog = SyncLogDialog(self.root, path, text, self.clear_sync_log)
+
+    def clear_sync_log(self):
+        self.sync_log_dialog = None
+        if self.sync_error_dialog is not None and self.sync_error_dialog.winfo_exists():
+            self.sync_error_dialog.grab_set()
+            self.sync_error_dialog.lift()
+            self.sync_error_dialog.focus_set()
+        elif self.sync_dialog is not None:
+            self.sync_dialog.lift()
+            self.sync_dialog.focus_set()
+
+    def set_download_busy(self, busy):
+        self.busy = busy
+        state = "disabled" if busy else "normal"
+        for control in (self.folder_entry, self.browse_button, self.address_entry, self.download_button):
+            control.configure(state=state)
+        self.dashboard.sync_button.configure(state=state)
 
     def start_download(self):
+        if self.busy:
+            messagebox.showinfo(
+                "Reading in progress", "Please wait for the current transfer to finish.",
+                parent=self.sync_dialog or self.root,
+            )
+            return
         folder_text = self.folder.get().strip()
         address = self.address.get().strip()
         if not folder_text or not address:
-            messagebox.showerror("Missing information", "Select an Omblepy folder and enter the Bluetooth address.")
+            self.show_sync_error(
+                "The Omblepy folder or Bluetooth address is missing. Add them in Device Transfer, then try again.",
+                ValueError("The Omblepy folder and Bluetooth address are required."), "configuration",
+            )
             return
-        folder = Path(folder_text).expanduser().resolve()
-        self.busy = True
-        for control in (self.folder_entry, self.browse_button, self.address_entry, self.download_button):
-            control.configure(state="disabled")
+        try:
+            folder = Path(folder_text).expanduser().resolve()
+        except (OSError, RuntimeError, ValueError) as exc:
+            self.show_sync_error(
+                "The Omblepy folder could not be opened. Check the folder in Device Transfer, then try again.",
+                exc, "configuration",
+            )
+            return
+        self.download_stage = "reading"
+        self.set_download_busy(True)
+        if self.sync_dialog is not None:
+            self.sync_dialog.begin()
         self.status.set("Reading from the monitor... This may take a minute.")
 
         def worker():
             try:
-                result = transfer_readings(folder, self.data_folder, address, self.database)
+                result = transfer_readings(
+                    folder, self.data_folder, address, self.database,
+                    on_progress=lambda stage: self.results.put((TRANSFER_PROGRESS, stage)),
+                )
                 self.results.put((result, None))
-            except (OSError, UnicodeError, csv.Error, ValueError, RuntimeError, sqlite3.Error, subprocess.TimeoutExpired) as exc:
-                self.results.put((None, str(exc)))
+            except (
+                OSError, UnicodeError, csv.Error, ValueError, TypeError, OverflowError,
+                RuntimeError, sqlite3.Error, subprocess.TimeoutExpired,
+            ) as exc:
+                self.results.put((None, exc.with_traceback(None)))
 
         threading.Thread(target=worker, daemon=True).start()
         self.root.after(100, self.check_download)
 
     def check_download(self):
-        try:
-            result, error = self.results.get_nowait()
-        except queue.Empty:
-            self.root.after(100, self.check_download)
-            return
-        self.busy = False
-        for control in (self.folder_entry, self.browse_button, self.address_entry, self.download_button):
-            control.configure(state="normal")
+        while True:
+            try:
+                result, error = self.results.get_nowait()
+            except queue.Empty:
+                self.root.after(100, self.check_download)
+                return
+            if result is not TRANSFER_PROGRESS:
+                break
+            self.download_stage = error
+            if self.sync_dialog is not None:
+                self.sync_dialog.show_stage(error)
         if error is not None:
+            self.set_download_busy(False)
             self.status.set("Transfer or archive failed; displayed readings may be out of date.")
-            messagebox.showerror("Could not read the monitor", error)
+            if self.sync_dialog is not None:
+                self.sync_dialog.finish("Synchronisation failed. Please check the error and try again.", False)
+            self.show_sync_error(describe_transfer_error(error, self.download_stage), error, self.download_stage)
             return
         rows, added, duplicates, conflicts = result
+        details = []
+        history_error = None
         if self.note_is_dirty():
             self.transfer_refresh_deferred = True
             self.status.set(
                 f"Transfer saved. Added: {added}; already stored: {duplicates}; "
                 f"conflicting timestamps skipped: {conflicts}. History will refresh after you save or cancel the note."
             )
-            if conflicts:
-                messagebox.showwarning(
-                    "Conflicting readings",
-                    f"{conflicts} readings had timestamps already stored with different values. "
-                    "The stored readings were not changed.",
+            details.append("History will refresh after you save or cancel the note.")
+        else:
+            try:
+                shown = self.show_rows(rows)
+            except ValueError as exc:
+                self.status.set("Readings were saved but could not be displayed.")
+                details.append("Readings were saved, but history could not be refreshed.")
+                history_error = exc
+            else:
+                self.status.set(
+                    f"Showing {shown} of {len(rows)} saved readings. Added: {added}; already stored: {duplicates}; "
+                    f"conflicting timestamps skipped: {conflicts}."
                 )
-            return
-        try:
-            shown = self.show_rows(rows)
-        except ValueError as exc:
-            self.status.set("Readings were saved but could not be displayed.")
-            messagebox.showerror("Could not display readings", str(exc))
-            return
-        self.status.set(
-            f"Showing {shown} of {len(rows)} saved readings. Added: {added}; already stored: {duplicates}; "
-            f"conflicting timestamps skipped: {conflicts}."
-        )
+        if self.tabs.select() == str(self.dashboard):
+            if not self.dashboard.show_range(self.dashboard.active_period, self.dashboard.active_custom_range):
+                details.append("The dashboard chart could not be refreshed.")
+        elif self.tabs.select() == str(self.statistics):
+            if not self.statistics.refresh():
+                details.append("Measurement statistics could not be refreshed.")
         if conflicts:
+            details.append(f"{conflicts} conflicting timestamp(s) were skipped; stored readings were not changed.")
+        self.set_download_busy(False)
+        if self.sync_dialog is not None:
+            self.sync_dialog.finish(
+                f"Synchronisation complete! Added: {added}; already stored: {duplicates}."
+                + (" " + " ".join(details) if details else ""),
+                True,
+            )
+        if history_error is not None:
+            self.show_sync_error(
+                "The readings were saved, but Measurement History could not be refreshed. "
+                "Try reopening Measurement History."
+                + (f" {conflicts} conflicting timestamp(s) were skipped." if conflicts else ""),
+                history_error, "display",
+            )
+        elif conflicts:
             messagebox.showwarning(
                 "Conflicting readings",
                 f"{conflicts} readings had timestamps already stored with different values. "
                 "The stored readings were not changed.",
+                parent=self.sync_dialog or self.root,
             )
 
     def close(self):
@@ -553,4 +962,12 @@ class ReadingDisplay:
             return
         if not self.confirm_note_changes():
             return
+        if not self.settings.confirm_changes():
+            return
+        dialog = getattr(self, "report_dialog", None)
+        if dialog is not None and dialog.winfo_exists() and not dialog.close():
+            return
+        if self.manual_entry_dialog is not None and self.manual_entry_dialog.winfo_exists():
+            if not self.manual_entry_dialog.close():
+                return
         self.root.destroy()

@@ -1,0 +1,215 @@
+"""Patient-controlled GP report preview and reviewed save."""
+
+import os
+import sqlite3
+import tempfile
+from datetime import date, timedelta
+from pathlib import Path
+import tkinter as tk
+from tkinter import filedialog, messagebox, ttk
+
+from .date_picker import DatePicker, format_custom_date
+from .report_data import ReportOptions, load_report_data
+
+
+class ReportDialog(tk.Toplevel):
+    def __init__(self, parent, database, parse_date, center_window, calendar_icons):
+        super().__init__(parent)
+        self.withdraw()
+        self.transient(parent)
+        self.title("Generate GP Report")
+        self.resizable(False, False)
+        self.database = database
+        self.parse_date = parse_date
+        self.preview_bytes = None
+        self.preview_files = []
+        self.period = tk.StringVar(master=self, value="Last 30 days")
+        self.start = tk.StringVar(master=self)
+        self.end = tk.StringVar(master=self)
+        self.include_medications = tk.BooleanVar(master=self, value=True)
+        self.include_events = tk.BooleanVar(master=self, value=True)
+        self.include_notes = tk.BooleanVar(master=self, value=True)
+        self.include_observations = tk.BooleanVar(master=self, value=True)
+        self.status = tk.StringVar(master=self, value="Preview the report and review it before saving.")
+
+        content = ttk.Frame(self, padding=16)
+        content.pack(fill="both", expand=True)
+        ttk.Label(content, text="Patient-controlled GP report", font=("TkDefaultFont", 12, "bold")).pack(anchor="w")
+        ttk.Label(
+            content, text="Confirm patient details in Settings before sharing. This report is not a clinical assessment.",
+            wraplength=500,
+        ).pack(anchor="w", pady=(8, 10))
+        ttk.Label(content, text="Reporting period").pack(anchor="w")
+        self.period_box = ttk.Combobox(
+            content, textvariable=self.period, state="readonly", width=23,
+            values=("Last 7 days", "Last 30 days", "All measurements", "Custom"),
+        )
+        self.period_box.pack(anchor="w", pady=(3, 8))
+        dates = ttk.Frame(content)
+        dates.pack(fill="x")
+        self.date_controls = []
+        for column, (label, variable) in enumerate((("Custom from", self.start), ("Custom to", self.end))):
+            part = ttk.Frame(dates)
+            part.grid(row=0, column=column, sticky="w", padx=(0, 20))
+            ttk.Label(part, text=f"{label} DD/MM/YYYY").pack(anchor="w")
+            row = ttk.Frame(part)
+            row.pack()
+            entry = ttk.Entry(row, textvariable=variable, width=12)
+            entry.pack(side="left")
+            button = ttk.Button(
+                row, text=f"Choose {label} date", image=(calendar_icons[0], "disabled", calendar_icons[1]),
+                compound="image", width=3, command=lambda v=variable: self.open_calendar(v),
+            )
+            button.pack(side="left", padx=(8, 0))
+            self.date_controls.extend((entry, button))
+        for label, variable in (
+            ("Include medication register", self.include_medications),
+            ("Include patient-reported medication events and their notes", self.include_events),
+            ("Include observations", self.include_observations),
+            ("Include measurement notes", self.include_notes),
+        ):
+            ttk.Checkbutton(content, text=label, variable=variable).pack(anchor="w", pady=(8, 0))
+        ttk.Label(content, textvariable=self.status, wraplength=500).pack(anchor="w", pady=(12, 0))
+        actions = ttk.Frame(content)
+        actions.pack(fill="x", pady=(14, 0))
+        ttk.Button(actions, text="Preview PDF", command=self.preview).pack(side="left", padx=(0, 8))
+        self.save_button = ttk.Button(actions, text="Save reviewed PDF", state="disabled", command=self.save)
+        self.save_button.pack(side="left", padx=(0, 8))
+        ttk.Button(actions, text="Close", command=self.close).pack(side="left")
+        for variable in (
+            self.period, self.start, self.end, self.include_medications, self.include_events,
+            self.include_notes, self.include_observations,
+        ):
+            variable.trace_add("write", self.options_changed)
+        self.options_changed()
+        self.protocol("WM_DELETE_WINDOW", self.close)
+        center_window(self, parent)
+        self.grab_set()
+
+    def options_changed(self, *_args):
+        self.preview_bytes = None
+        self.save_button.configure(state="disabled")
+        state = "normal" if self.period.get() == "Custom" else "disabled"
+        for widget in self.date_controls:
+            widget.configure(state=state)
+        self.status.set("Preview the report and review it before saving.")
+
+    def open_calendar(self, variable):
+        try:
+            initial = self.parse_date(variable.get()) if variable.get().strip() else date.today()
+        except ValueError as exc:
+            messagebox.showerror("Invalid date", str(exc), parent=self)
+            return
+        picker = DatePicker(self, initial, lambda selected: variable.set(format_custom_date(selected)))
+        picker.window.bind(
+            "<Destroy>",
+            lambda event: self.grab_set() if event.widget is picker.window and self.winfo_exists() else None,
+            add="+",
+        )
+
+    def selected_options(self):
+        period = self.period.get()
+        today = date.today()
+        if period == "Custom":
+            start, end = self.parse_date(self.start.get()), self.parse_date(self.end.get())
+        elif period == "All measurements":
+            start, end = None, None
+        elif period in ("Last 7 days", "Last 30 days"):
+            days = 7 if period == "Last 7 days" else 30
+            start, end = today - timedelta(days=days - 1), today
+        else:
+            raise ValueError("Choose a valid reporting period.")
+        if start is not None and start > end:
+            raise ValueError("The start date must be on or before the end date.")
+        return ReportOptions(
+            start, end, self.include_medications.get(), self.include_events.get(), self.include_notes.get(),
+            self.include_observations.get(),
+        )
+
+    def preview(self):
+        self.options_changed()
+        path = None
+        try:
+            from reportlab.pdfbase.pdfdoc import PDFError
+            from reportlab.platypus.doctemplate import LayoutError
+            from .report_pdf import build_report_pdf
+        except ImportError as exc:
+            messagebox.showerror(
+                "Could not generate report",
+                f"The PDF component is unavailable. Install the application requirements and try again.\n\n{exc}",
+                parent=self,
+            )
+            return
+        try:
+            data = load_report_data(self.database, self.selected_options())
+            fd, filename = tempfile.mkstemp(prefix="MeaTabularBP-report-", suffix=".pdf")
+            os.close(fd)
+            path = Path(filename)
+            self.preview_files.append(path)
+            build_report_pdf(data, path)
+            generated = path.read_bytes()
+            os.startfile(str(path))
+        except (OSError, sqlite3.Error, ValueError, TypeError, OverflowError, PDFError, LayoutError) as exc:
+            self.status.set("Preview failed. No report is ready to save.")
+            messagebox.showerror("Could not generate report", str(exc), parent=self)
+            return
+        self.preview_bytes = generated
+        self.save_button.configure(state="normal")
+        self.status.set("Preview generated. Review the patient identity and all content before saving.")
+
+    def save(self):
+        if self.preview_bytes is None:
+            messagebox.showerror("Preview required", "Generate and review a new preview first.", parent=self)
+            return
+        if not messagebox.askyesno(
+            "Confirm report review",
+            "Have you reviewed the preview and confirmed the patient identity and report content are correct?",
+            parent=self,
+        ):
+            return
+        filename = filedialog.asksaveasfilename(
+            parent=self, title="Save reviewed GP report", defaultextension=".pdf",
+            filetypes=(("PDF document", "*.pdf"),), initialfile="Blood Pressure GP Report.pdf",
+        )
+        if not filename:
+            return
+        destination = Path(filename)
+        if any(destination.resolve() == item.resolve() for item in self.preview_files):
+            messagebox.showerror("Could not save report", "Choose a location other than the temporary preview.", parent=self)
+            return
+        temp_path = None
+        try:
+            fd, temp_name = tempfile.mkstemp(prefix=".MeaTabularBP-save-", suffix=".tmp", dir=destination.parent)
+            temp_path = Path(temp_name)
+            with os.fdopen(fd, "wb") as stream:
+                stream.write(self.preview_bytes)
+            os.replace(temp_path, destination)
+        except OSError as exc:
+            cleanup_error = ""
+            if temp_path is not None:
+                try:
+                    temp_path.unlink(missing_ok=True)
+                except OSError as cleanup:
+                    cleanup_error = f"\nTemporary file could not be removed: {temp_path}\n{cleanup}"
+            messagebox.showerror("Could not save report", f"{exc}{cleanup_error}", parent=self)
+            return
+        self.status.set("Reviewed PDF saved. Protect the file and share it securely.")
+        messagebox.showinfo("Report saved", "The reviewed PDF has been saved.", parent=self)
+
+    def close(self):
+        failures = []
+        for path in self.preview_files:
+            try:
+                path.unlink(missing_ok=True)
+            except OSError as exc:
+                failures.append(f"{path}: {exc}")
+        if failures:
+            messagebox.showerror(
+                "Could not remove temporary previews",
+                "Close the PDF viewer and try again. These temporary files contain patient information:\n\n"
+                + "\n".join(failures), parent=self,
+            )
+            return False
+        self.grab_release()
+        self.destroy()
+        return True

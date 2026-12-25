@@ -9,7 +9,9 @@ from unittest.mock import patch
 
 from bp_app.paths import prepare_database_path
 from bp_app.schema import APPLICATION_ID, SCHEMA_VERSION, connect_database, initialize_database
-from bp_app.sessions import assign_readings, create_session, list_session_summaries, unassign_reading
+from bp_app.sessions import (
+    assign_readings, create_session, list_session_readings, list_session_summaries, unassign_reading,
+)
 from bp_app.storage import archive_readings, load_archive
 
 
@@ -359,6 +361,29 @@ class SessionDatabaseTests(unittest.TestCase):
                     (evening, "2026-01-01", "evening", 0, 0, 0, 0, "empty"),
                 ],
             )
+
+    def test_session_readings_use_explicit_assignments_and_period(self):
+        with tempfile.TemporaryDirectory() as folder:
+            database = Path(folder) / "readings.sqlite3"
+            self.assertEqual(list_session_readings(database, "morning"), [])
+            with self.assertRaises(ValueError):
+                list_session_readings(database, "afternoon")
+            self.assertFalse(database.exists())
+            late = ("2026-01-02 21:00:00", "145", "95", "80", "1", "0")
+            archive_readings(database, [FIRST, SECOND, SINGLE, late])
+            morning = create_session(database, "2026-01-01", "morning")
+            other_morning = create_session(database, "2026-01-02", "morning")
+            evening = create_session(database, "2026-01-01", "evening")
+            assign_readings(database, morning, [SECOND[0]])
+            assign_readings(database, other_morning, [late[0]])
+            assign_readings(database, evening, [FIRST[0]])
+            self.assertEqual(
+                list_session_readings(database, "morning"),
+                [(SECOND[0], 132, 65, 60, 0, 1), (late[0], 145, 95, 80, 1, 0)],
+            )
+            self.assertEqual(list_session_readings(database, "evening"), [(FIRST[0], 130, 60, 56, 0, 1)])
+            unassign_reading(database, morning, SECOND[0])
+            self.assertEqual(list_session_readings(database, "morning"), [(late[0], 145, 95, 80, 1, 0)])
 
     def test_assignment_is_atomic_unique_and_protects_saved_readings(self):
         with tempfile.TemporaryDirectory() as folder:

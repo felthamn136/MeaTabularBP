@@ -6,6 +6,10 @@ import tkinter as tk
 from tkinter import messagebox, ttk
 
 
+def format_custom_date(value):
+    return f"{value.day:02d}/{value.month:02d}/{value.year:04d}"
+
+
 class DatePicker:
     def __init__(self, parent, initial, on_select):
         self.on_select = on_select

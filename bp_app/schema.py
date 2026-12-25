@@ -5,7 +5,7 @@ import uuid
 from contextlib import closing
 
 
-SCHEMA_VERSION = 3
+SCHEMA_VERSION = 10
 APPLICATION_ID = 0x4D425031
 READING_COLUMNS = (
     ("datetime", "TEXT", 1, 1),
@@ -79,13 +79,54 @@ def backup_v2_database(connection, path):
     return backup_database(connection, path, "pre-notes")
 
 
+def backup_v3_database(connection, path):
+    return backup_database(connection, path, "pre-targets")
+
+
+def backup_v4_database(connection, path):
+    return backup_database(connection, path, "pre-session-lifecycle")
+
+
+def backup_v5_database(connection, path):
+    return backup_database(connection, path, "pre-personal-details")
+
+
+def backup_v6_database(connection, path):
+    return backup_database(connection, path, "pre-gp-details")
+
+
+def backup_v7_database(connection, path):
+    return backup_database(connection, path, "pre-gp-name")
+
+
+def backup_v8_database(connection, path):
+    return backup_database(connection, path, "pre-medication")
+
+
+def backup_v9_database(connection, path):
+    return backup_database(connection, path, "pre-manual-readings")
+
+
 def validate_session_schema(connection, version):
     tables = {
         row[0] for row in connection.execute(
             "SELECT name FROM sqlite_master WHERE type = 'table' AND name NOT LIKE 'sqlite_%'"
         )
     }
-    if tables != {"readings", "sessions", "session_readings"}:
+    expected_tables = {"readings", "sessions", "session_readings"}
+    if version >= 3:
+        expected_tables.update(("measurement_notes", "note_audit"))
+    if version >= 4:
+        expected_tables.add("personal_targets")
+    if version >= 6:
+        expected_tables.add("personal_details")
+    if version >= 7:
+        expected_tables.add("gp_details")
+    if version >= 9:
+        expected_tables.update(("medications", "medication_events"))
+    if version >= 10:
+        expected_tables.add("manual_readings")
+    if tables != expected_tables:
         raise sqlite3.DatabaseError(f"Unrecognized version-{version} database schema; migration was not attempted.")
     expected = {
         "readings": READING_COLUMNS if version == 1 else CURRENT_READING_COLUMNS,
@@ -100,6 +141,74 @@ def validate_session_schema(connection, version):
             ("session_id", "INTEGER", 1, 0),
         ),
     }
+    if version >= 3:
+        expected.update({
+            "measurement_notes": (
+                ("reading_id", "INTEGER", 1, 1),
+                ("note_text", "TEXT", 1, 0),
+                ("revision", "TEXT", 1, 0),
+                ("created_utc", "TEXT", 1, 0),
+                ("updated_utc", "TEXT", 1, 0),
+            ),
+            "note_audit": (
+                ("audit_id", "INTEGER", 0, 1),
+                ("reading_id", "INTEGER", 1, 0),
+                ("action", "TEXT", 1, 0),
+                ("occurred_utc", "TEXT", 1, 0),
+            ),
+        })
+    if version >= 4:
+        expected["personal_targets"] = (
+            ("id", "INTEGER", 0, 1),
+            ("systolic_lower", "INTEGER", 1, 0),
+            ("systolic_upper", "INTEGER", 1, 0),
+            ("diastolic_lower", "INTEGER", 1, 0),
+            ("diastolic_upper", "INTEGER", 1, 0),
+            ("revision", "TEXT", 1, 0),
+            ("updated_utc", "TEXT", 1, 0),
+        )
+    if version >= 5:
+        expected["sessions"] += (
+            ("status", "TEXT", 1, 0),
+            ("finished_utc", "TEXT", 0, 0),
+            ("revision", "TEXT", 1, 0),
+        )
+    if version >= 6:
+        expected["personal_details"] = (
+            ("id", "INTEGER", 0, 1),
+            *((name, "TEXT", 1, 0) for name in (
+                "name", "date_of_birth", "address_line_1", "address_line_2", "town_city",
+                "county", "postcode", "telephone", "email", "chi_number", "health_reference",
+                "revision", "updated_utc",
+            )),
+        )
+    if version >= 7:
+        expected["gp_details"] = (
+            ("id", "INTEGER", 0, 1),
+            *((name, "TEXT", 1, 0) for name in (
+                "practice_name", "address_line_1", "address_line_2", "town_city",
+                "county", "postcode", "telephone", "email", "revision", "updated_utc",
+            )),
+        )
+    if version >= 8:
+        expected["gp_details"] += (("practitioner_name", "TEXT", 1, 0),)
+    if version >= 9:
+        expected["medications"] = (
+            ("medication_id", "INTEGER", 0, 1),
+            *((name, "TEXT", 1, 0) for name in (
+                "name", "strength", "schedule", "start_date", "end_date", "status",
+                "revision", "created_utc", "updated_utc",
+            )),
+        )
+        expected["medication_events"] = (
+            ("event_id", "INTEGER", 0, 1),
+            ("medication_id", "INTEGER", 1, 0),
+            *((name, "TEXT", 1, 0) for name in (
+                "event_date", "reported_status", "actual_time", "notes", "revision", "created_utc", "updated_utc",
+            )),
+        )
+    if version >= 10:
+        expected["manual_readings"] = (("reading_id", "INTEGER", 0, 1),)
     for table, columns in expected.items():
         actual = tuple(
             (row[1], row[2].upper(), row[3], row[5])
@@ -208,6 +317,184 @@ def migrate_v2_to_v3(connection):
         raise sqlite3.DatabaseError("Database foreign-key check failed after migration.")
 
 
+def migrate_v3_to_v4(connection):
+    connection.execute(
+        """CREATE TABLE personal_targets (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            systolic_lower INTEGER NOT NULL CHECK (typeof(systolic_lower) = 'integer' AND systolic_lower > 0),
+            systolic_upper INTEGER NOT NULL CHECK (typeof(systolic_upper) = 'integer' AND systolic_upper > 0),
+            diastolic_lower INTEGER NOT NULL CHECK (typeof(diastolic_lower) = 'integer' AND diastolic_lower > 0),
+            diastolic_upper INTEGER NOT NULL CHECK (typeof(diastolic_upper) = 'integer' AND diastolic_upper > 0),
+            revision TEXT NOT NULL CHECK (length(revision) = 32),
+            updated_utc TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            CHECK (systolic_lower <= systolic_upper),
+            CHECK (diastolic_lower <= diastolic_upper)
+        )"""
+    )
+    connection.execute(
+        """CREATE TRIGGER personal_targets_guard BEFORE UPDATE ON personal_targets
+           WHEN NEW.id != OLD.id OR NEW.revision = OLD.revision
+           BEGIN SELECT RAISE(ABORT, 'Invalid target update'); END"""
+    )
+
+
+def migrate_v4_to_v5(connection):
+    connection.execute(
+        """ALTER TABLE sessions ADD COLUMN status TEXT NOT NULL DEFAULT 'in_progress'
+           CHECK (status IN ('in_progress', 'completed'))"""
+    )
+    connection.execute(
+        """ALTER TABLE sessions ADD COLUMN finished_utc TEXT
+           CHECK ((status = 'in_progress' AND finished_utc IS NULL)
+               OR (status = 'completed' AND finished_utc IS NOT NULL AND length(trim(finished_utc)) > 0))"""
+    )
+    connection.execute(
+        """ALTER TABLE sessions ADD COLUMN revision TEXT NOT NULL DEFAULT '00000000000000000000000000000000'
+           CHECK (length(revision) = 32)"""
+    )
+    connection.execute(
+        """CREATE TRIGGER sessions_update_guard BEFORE UPDATE ON sessions
+           WHEN NEW.session_id != OLD.session_id OR NEW.created_utc != OLD.created_utc
+                OR NEW.revision = OLD.revision
+           BEGIN SELECT RAISE(ABORT, 'Invalid session update'); END"""
+    )
+    connection.execute(
+        """CREATE TRIGGER session_readings_completed_insert BEFORE INSERT ON session_readings
+           WHEN EXISTS (SELECT 1 FROM sessions WHERE session_id = NEW.session_id AND status = 'completed')
+             OR EXISTS (SELECT 1 FROM session_readings sr JOIN sessions s ON s.session_id = sr.session_id
+                        WHERE sr.reading_id = NEW.reading_id AND s.status = 'completed')
+           BEGIN SELECT RAISE(ABORT, 'Resume completed sessions before changing assignments'); END"""
+    )
+    connection.execute(
+        """CREATE TRIGGER session_readings_completed_delete BEFORE DELETE ON session_readings
+           WHEN EXISTS (SELECT 1 FROM sessions WHERE session_id = OLD.session_id AND status = 'completed')
+           BEGIN SELECT RAISE(ABORT, 'Resume completed sessions before changing assignments'); END"""
+    )
+    connection.execute(
+        """CREATE TRIGGER session_readings_completed_update BEFORE UPDATE ON session_readings
+           WHEN EXISTS (SELECT 1 FROM sessions
+                        WHERE session_id IN (OLD.session_id, NEW.session_id) AND status = 'completed')
+           BEGIN SELECT RAISE(ABORT, 'Resume completed sessions before changing assignments'); END"""
+    )
+    for action, sessions in (
+        ("INSERT", "session_id = NEW.session_id"),
+        ("DELETE", "session_id = OLD.session_id"),
+        ("UPDATE", "session_id IN (OLD.session_id, NEW.session_id)"),
+    ):
+        connection.execute(
+            f"""CREATE TRIGGER session_readings_revision_{action.lower()} AFTER {action} ON session_readings
+                BEGIN UPDATE sessions SET revision = lower(hex(randomblob(16))) WHERE {sessions}; END"""
+        )
+
+
+def migrate_v5_to_v6(connection):
+    connection.execute(
+        """CREATE TABLE personal_details (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+            date_of_birth TEXT NOT NULL CHECK (length(date_of_birth) = 10),
+            address_line_1 TEXT NOT NULL CHECK (length(trim(address_line_1)) > 0),
+            address_line_2 TEXT NOT NULL,
+            town_city TEXT NOT NULL CHECK (length(trim(town_city)) > 0),
+            county TEXT NOT NULL,
+            postcode TEXT NOT NULL CHECK (length(trim(postcode)) > 0),
+            telephone TEXT NOT NULL CHECK (length(trim(telephone)) > 0),
+            email TEXT NOT NULL,
+            chi_number TEXT NOT NULL,
+            health_reference TEXT NOT NULL,
+            revision TEXT NOT NULL CHECK (length(revision) = 32),
+            updated_utc TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        )"""
+    )
+    connection.execute(
+        """CREATE TRIGGER personal_details_guard BEFORE UPDATE ON personal_details
+           WHEN NEW.id != OLD.id OR NEW.revision = OLD.revision
+           BEGIN SELECT RAISE(ABORT, 'Invalid personal details update'); END"""
+    )
+
+
+def migrate_v6_to_v7(connection):
+    connection.execute(
+        """CREATE TABLE gp_details (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            practice_name TEXT NOT NULL,
+            address_line_1 TEXT NOT NULL,
+            address_line_2 TEXT NOT NULL,
+            town_city TEXT NOT NULL,
+            county TEXT NOT NULL,
+            postcode TEXT NOT NULL,
+            telephone TEXT NOT NULL,
+            email TEXT NOT NULL,
+            revision TEXT NOT NULL CHECK (length(revision) = 32),
+            updated_utc TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        )"""
+    )
+    connection.execute(
+        """CREATE TRIGGER gp_details_guard BEFORE UPDATE ON gp_details
+           WHEN NEW.id != OLD.id OR NEW.revision = OLD.revision
+           BEGIN SELECT RAISE(ABORT, 'Invalid GP details update'); END"""
+    )
+
+
+def migrate_v7_to_v8(connection):
+    connection.execute("ALTER TABLE gp_details ADD COLUMN practitioner_name TEXT NOT NULL DEFAULT ''")
+
+
+def migrate_v8_to_v9(connection):
+    connection.execute(
+        """CREATE TABLE medications (
+            medication_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            name TEXT NOT NULL CHECK (length(trim(name)) > 0),
+            strength TEXT NOT NULL,
+            schedule TEXT NOT NULL,
+            start_date TEXT NOT NULL,
+            end_date TEXT NOT NULL,
+            status TEXT NOT NULL CHECK (status IN ('active', 'archived')),
+            revision TEXT NOT NULL CHECK (length(revision) = 32),
+            created_utc TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            updated_utc TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        )"""
+    )
+    connection.execute(
+        """CREATE TABLE medication_events (
+            event_id INTEGER PRIMARY KEY AUTOINCREMENT,
+            medication_id INTEGER NOT NULL REFERENCES medications(medication_id) ON DELETE RESTRICT,
+            event_date TEXT NOT NULL,
+            reported_status TEXT NOT NULL CHECK (reported_status IN ('taken', 'not_taken', 'unsure')),
+            actual_time TEXT NOT NULL,
+            notes TEXT NOT NULL,
+            revision TEXT NOT NULL CHECK (length(revision) = 32),
+            created_utc TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now')),
+            updated_utc TEXT NOT NULL DEFAULT (strftime('%Y-%m-%dT%H:%M:%fZ', 'now'))
+        )"""
+    )
+    for table, key in (("medications", "medication_id"), ("medication_events", "event_id")):
+        connection.execute(
+            f"""CREATE TRIGGER {table}_update_guard BEFORE UPDATE ON {table}
+                WHEN NEW.{key} != OLD.{key} OR NEW.created_utc != OLD.created_utc
+                     OR NEW.revision = OLD.revision
+                BEGIN SELECT RAISE(ABORT, 'Invalid medication record update'); END"""
+        )
+    for action, condition in (
+        ("INSERT", "medication_id = NEW.medication_id"),
+        ("DELETE", "medication_id = OLD.medication_id"),
+        ("UPDATE", "medication_id IN (OLD.medication_id, NEW.medication_id)"),
+    ):
+        connection.execute(
+            f"""CREATE TRIGGER medication_events_revision_{action.lower()} AFTER {action} ON medication_events
+                BEGIN UPDATE medications SET revision = lower(hex(randomblob(16))) WHERE {condition}; END"""
+        )
+    connection.execute("CREATE INDEX medication_events_medication_idx ON medication_events(medication_id)")
+
+
+def migrate_v9_to_v10(connection):
+    connection.execute(
+        """CREATE TABLE manual_readings (
+            reading_id INTEGER PRIMARY KEY REFERENCES readings(reading_id) ON DELETE CASCADE
+        )"""
+    )
+
+
 def initialize_database(path):
     path.parent.mkdir(parents=True, exist_ok=True)
     with closing(connect_database(path)) as connection:
@@ -229,7 +516,7 @@ def initialize_database(path):
                 if application_id != APPLICATION_ID:
                     raise sqlite3.DatabaseError("Unrecognized database application ID.")
                 return
-            if version not in (0, 1, 2):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9):
                 raise sqlite3.DatabaseError(f"Unsupported database schema version {version}.")
             if (version == 0 and application_id != 0) or (version != 0 and application_id != APPLICATION_ID):
                 raise sqlite3.DatabaseError("Unrecognized database application ID.")
@@ -275,9 +562,37 @@ def initialize_database(path):
                 with closing(connect_database(path, read_only=True)) as source:
                     if version == 1:
                         backup_v1_database(source, path)
-                    else:
+                    elif version == 2:
                         backup_v2_database(source, path)
+                    elif version == 3:
+                        backup_v3_database(source, path)
+                    elif version == 4:
+                        backup_v4_database(source, path)
+                    elif version == 5:
+                        backup_v5_database(source, path)
+                    elif version == 6:
+                        backup_v6_database(source, path)
+                    elif version == 7:
+                        backup_v7_database(source, path)
+                    elif version == 8:
+                        backup_v8_database(source, path)
+                    else:
+                        backup_v9_database(source, path)
             if version < 2:
                 migrate_v1_to_v2(connection)
-            migrate_v2_to_v3(connection)
+            if version < 3:
+                migrate_v2_to_v3(connection)
+            if version < 4:
+                migrate_v3_to_v4(connection)
+            if version < 5:
+                migrate_v4_to_v5(connection)
+            if version < 6:
+                migrate_v5_to_v6(connection)
+            if version < 7:
+                migrate_v6_to_v7(connection)
+            if version < 8:
+                migrate_v7_to_v8(connection)
+            if version < 9:
+                migrate_v8_to_v9(connection)
+            migrate_v9_to_v10(connection)
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

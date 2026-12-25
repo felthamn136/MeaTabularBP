@@ -8,7 +8,11 @@ from .schema import connect_database, initialize_database
 
 def stored_readings(connection):
     return connection.execute(
-        "SELECT datetime, sys, dia, bpm, mov, ihb FROM readings ORDER BY datetime"
+        """SELECT r.datetime, r.sys, r.dia, r.bpm,
+                  CASE WHEN m.reading_id IS NOT NULL THEN '' ELSE r.mov END,
+                  CASE WHEN m.reading_id IS NOT NULL THEN '' ELSE r.ihb END
+           FROM readings r LEFT JOIN manual_readings m ON m.reading_id = r.reading_id
+           ORDER BY r.datetime"""
     ).fetchall()
 
 

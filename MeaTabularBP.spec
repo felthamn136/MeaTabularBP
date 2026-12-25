@@ -19,11 +19,15 @@ omblepy_data.extend(
     (str(driver), str(Path("omblepy") / "deviceSpecific"))
     for driver in sorted((omblepy / "deviceSpecific").glob("*.py"))
 )
+report_assets = [
+    (str(root / "bp_app" / "assets" / name), str(Path("bp_app") / "assets"))
+    for name in ("report_logo.png", "arm.png", "heart.png")
+]
 
 app = Analysis(
     [str(root / "bp_test_display.py")],
     pathex=[str(root)],
-    datas=omblepy_data,
+    datas=omblepy_data + report_assets,
 )
 worker = Analysis(
     [str(root / "bp_omblepy_worker.py")],

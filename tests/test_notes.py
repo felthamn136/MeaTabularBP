@@ -8,7 +8,7 @@ from pathlib import Path
 from unittest.mock import patch
 
 from bp_app.notes import NoteConflictError, delete_note, load_note, save_note
-from bp_app.schema import connect_database, initialize_database, migrate_v1_to_v2
+from bp_app.schema import SCHEMA_VERSION, connect_database, initialize_database, migrate_v1_to_v2
 from bp_app.storage import archive_readings, load_archive
 from tests.test_sessions import FIRST, SECOND, create_v1_database
 
@@ -141,7 +141,7 @@ class NoteTests(unittest.TestCase):
         initialize_database(database)
         self.assertEqual(len(load_archive(database)), 2)
         with closing(connect_database(database)) as connection:
-            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], 3)
+            self.assertEqual(connection.execute("PRAGMA user_version").fetchone()[0], SCHEMA_VERSION)
             self.assertEqual(connection.execute("PRAGMA foreign_key_check").fetchall(), [])
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM session_readings").fetchone()[0], 1)
             self.assertEqual(connection.execute("SELECT COUNT(*) FROM measurement_notes").fetchone()[0], 0)
