@@ -173,8 +173,8 @@ to add range storage.
 On the Dashboard, select **Show personal blood pressure ranges** to overlay
 the saved systolic and diastolic ranges on the blood-pressure chart. The bands have
 separate legend entries and boundary patterns, and the current range values
-are shown above the plot; they do not affect the Bpm
-chart. The displayed limits are the current saved ranges applied to the
+are shown beside the checkbox; they do not affect the Bpm chart. The displayed
+limits are the current saved ranges applied to the
 entire selected date range, not a record of earlier ranges. The checkbox is
 unavailable until ranges are saved, and the dashboard reloads them when
 opened. A smoothed trend can conceal individual readings outside the ranges;

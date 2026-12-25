@@ -100,19 +100,7 @@ def draw_charts(
     top, bottom = 35, height - max(55, label_height + 35)
     if targets is not None:
         validate_targets(targets)
-        label_y = 2
-        for name, lower, upper in (
-            ("systolic", targets.systolic_lower, targets.systolic_upper),
-            ("diastolic", targets.diastolic_lower, targets.diastolic_upper),
-        ):
-            item = canvas.create_text(
-                35, label_y, text=f"Current {name} range: {lower}-{upper} mmHg",
-                width=width - 70, anchor="nw", justify="left", fill=text_color,
-                tags=("target-value", f"{name}-target-value"),
-            )
-            label_y = canvas.bbox(item)[3] + 1
-        top = max(top, label_y + 16)
-    gap = max(45, label_height + 20)
+    gap = max(65, label_height + 40)
     available = bottom - top - gap
     if available <= 20:
         canvas.create_text(

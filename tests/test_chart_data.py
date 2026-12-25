@@ -142,6 +142,24 @@ class ChartDataTests(unittest.TestCase):
 
 
 class ChartRenderingTests(unittest.TestCase):
+    def test_chart_gap_leaves_space_after_pressure_axis_labels(self):
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        canvas = tk.Canvas(root)
+        for period in ("24 Hrs", "7 Days", "30 Days", "All Readings"):
+            for targets in (None, Targets(105, 150, 45, 95)):
+                with self.subTest(period=period, targets=targets):
+                    data = build_chart_data([], period, today=date(2026, 12, 25))
+                    draw_charts(canvas, 1000, 413, data, targets=targets)
+                    axes = [item for item in canvas.find_withtag("chart-axis") if canvas.type(item) == "rectangle"]
+                    self.assertEqual(len(axes), 2)
+                    labels = canvas.find_withtag("pressure-x-axis-tick")
+                    self.assertTrue(labels)
+                    label_bottom = max(canvas.bbox(item)[3] for item in labels)
+                    self.assertGreaterEqual(canvas.coords(axes[1])[1] - label_bottom, 28)
+                    self.assertFalse(canvas.find_withtag("target-value"))
+
     def test_requested_period_scales_appear_on_both_charts(self):
         root = tk.Tk()
         root.withdraw()
@@ -221,15 +239,7 @@ class ChartRenderingTests(unittest.TestCase):
         ]
         targets = Targets(105, 150, 45, 95)
         draw_charts(canvas, 1000, 600, data, targets=targets)
-        labels = canvas.find_withtag("target-value")
-        self.assertEqual(
-            [canvas.itemcget(item, "text") for item in labels],
-            ["Current systolic range: 105-150 mmHg", "Current diastolic range: 45-95 mmHg"],
-        )
-        pressure_axis = next(item for item in canvas.find_withtag("chart-axis") if canvas.type(item) == "rectangle")
-        self.assertGreaterEqual(
-            canvas.coords(pressure_axis)[1] - canvas.bbox(labels[-1])[3], 16
-        )
+        self.assertFalse(canvas.find_withtag("target-value"))
         ticks = canvas.find_withtag("pressure-y-axis-tick")
         self.assertEqual(pulse_ticks, [
             canvas.itemcget(item, "text") for item in canvas.find_withtag("pulse-y-axis-tick")
@@ -315,7 +325,7 @@ class ChartRenderingTests(unittest.TestCase):
             self.assertLess(top, (y1 + y2) / 2)
             self.assertLess((y1 + y2) / 2, bottom)
 
-    def test_target_labels_fit_narrow_chart_and_wrap_without_overlapping(self):
+    def test_narrow_chart_keeps_target_bands_without_range_labels(self):
         root = tk.Tk()
         root.withdraw()
         self.addCleanup(root.destroy)
@@ -323,14 +333,9 @@ class ChartRenderingTests(unittest.TestCase):
         data = build_chart_data([], "1 day", today=date(2026, 12, 25))
         value = 9223372036854775807
         draw_charts(canvas, 300, 600, data, dyslexia=True, targets=Targets(value, value, value, value))
-        labels = canvas.find_withtag("target-value")
-        self.assertEqual(len(labels), 2)
-        self.assertTrue(all(str(value) in canvas.itemcget(item, "text") for item in labels))
-        self.assertTrue(all(canvas.itemcget(item, "fill") == "#333333" for item in labels))
-        self.assertTrue(all(0 <= canvas.bbox(item)[0] < canvas.bbox(item)[2] <= 300 for item in labels))
-        self.assertLess(canvas.bbox(labels[0])[3], canvas.bbox(labels[1])[1])
-        axis = next(item for item in canvas.find_withtag("chart-axis") if canvas.type(item) == "rectangle")
-        self.assertGreaterEqual(canvas.coords(axis)[1] - canvas.bbox(labels[-1])[3], 16)
+        self.assertFalse(canvas.find_withtag("target-value"))
+        self.assertEqual(len(canvas.find_withtag("target-band")), 2)
+        self.assertEqual(len(canvas.find_withtag("target-legend")), 2)
 
     def test_dyslexia_style_applies_to_empty_charts(self):
         root = tk.Tk()

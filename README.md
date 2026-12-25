@@ -179,7 +179,8 @@ through a secure channel approved by the practice. Windows Arial fonts are
 required; unsupported text is reported rather than silently altered.
 
 On **Dashboard**, select **Show personal blood pressure ranges** to display the
-saved systolic and diastolic ranges and their values on the blood-pressure chart.
+saved systolic and diastolic range bands on the blood-pressure chart. Their
+values appear beside the checkbox.
 The bands use the current ranges across the entire selected date range, not
 historical ranges. The option is unavailable until ranges are saved. Smoothed
 averages can hide individual readings outside the ranges; use raw or hybrid

@@ -995,10 +995,7 @@ class ReadingTests(unittest.TestCase):
             self.assertFalse(dashboard.target_checkbox.instate(["disabled"]))
             self.assertTrue(dashboard.show_target_bands.get())
             self.assertEqual(len(dashboard.chart.find_withtag("target-band")), 2)
-            self.assertEqual(
-                [dashboard.chart.itemcget(item, "text") for item in dashboard.chart.find_withtag("target-value")],
-                ["Current systolic range: 100-140 mmHg", "Current diastolic range: 60-90 mmHg"],
-            )
+            self.assertFalse(dashboard.chart.find_withtag("target-value"))
             self.assertIn("systolic 100-140", dashboard.target_status.get())
             self.assertIn("diastolic 60-90", dashboard.target_status.get())
             self.assertIn("entire date range", dashboard.target_status.get())
@@ -1019,7 +1016,7 @@ class ReadingTests(unittest.TestCase):
                     root.update()
                     self.assertEqual(len(dashboard.chart.find_withtag("target-band")), 2)
                     self.assertEqual(len(dashboard.chart.find_withtag("target-legend")), 2)
-                    self.assertEqual(len(dashboard.chart.find_withtag("target-value")), 2)
+                    self.assertFalse(dashboard.chart.find_withtag("target-value"))
                     for name, color in zip(("systolic", "diastolic"), colors):
                         boundary = dashboard.chart.find_withtag(f"{name}-target-boundary")[0]
                         self.assertEqual(dashboard.chart.itemcget(boundary, "fill").lower(), color.lower())
@@ -1050,8 +1047,7 @@ class ReadingTests(unittest.TestCase):
             self.assertTrue(dashboard.show_target_bands.get())
             self.assertEqual(dashboard.targets, Targets(110, 140, 60, 90))
             self.assertIn("systolic 110-140", dashboard.target_status.get())
-            label = dashboard.chart.find_withtag("systolic-target-value")[0]
-            self.assertEqual(dashboard.chart.itemcget(label, "text"), "Current systolic range: 110-140 mmHg")
+            self.assertFalse(dashboard.chart.find_withtag("target-value"))
             dashboard.target_checkbox.invoke()
             self.assertFalse(dashboard.chart.find_withtag("target-band"))
             self.assertFalse(dashboard.chart.find_withtag("target-value"))
