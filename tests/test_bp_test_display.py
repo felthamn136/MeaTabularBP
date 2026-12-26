@@ -558,6 +558,7 @@ class ReadingTests(unittest.TestCase):
             self.assertEqual(app.dashboard.monitoring_protocol_button.cget("text"), "Prompted BP Protocol")
             app.dashboard.report_button.invoke()
             self.assertEqual(app.report_dialog.title(), "Generate GP Report")
+            self.assertEqual(app.report_dialog.line_style, "Straight Lines (Raw)")
             self.assertTrue(app.report_dialog.close())
             app.dashboard.assessment_button.invoke()
             self.assertEqual(app.assessment_dialog.title(), "Home Monitoring Assessment")
@@ -590,9 +591,9 @@ class ReadingTests(unittest.TestCase):
                 root.update()
                 self.assertEqual(chart_display.current(), index)
             period = app.dashboard.period
-            self.assertEqual(period.get(), "24 Hrs")
+            self.assertEqual(period.get(), "7 Days")
             self.assertTrue(period.instate(["readonly"]))
-            self.assertEqual(tuple(period.cget("values")), ("24 Hrs", "7 Days", "30 Days", "Custom", "All Readings"))
+            self.assertEqual(tuple(period.cget("values")), ("24 Hrs", "7 Days", "30 Days", "Custom"))
             for index, option in enumerate(period.cget("values")):
                 period.current(index)
                 period.event_generate("<<ComboboxSelected>>")
@@ -621,17 +622,23 @@ class ReadingTests(unittest.TestCase):
             root.update()
             self.assertEqual(app.tabs.select(), str(app.dashboard))
             self.assertEqual(app.active_tab, str(app.dashboard))
-            self.assertEqual(app.dashboard.chart_data.reading_count, 1)
+            self.assertEqual(app.dashboard.chart_data.reading_count, 2)
             self.assertEqual(app.dashboard.chart_data.total, 2)
-            self.assertTrue(app.dashboard.chart.find_withtag("raw-point"))
+            self.assertTrue(app.dashboard.chart.find_withtag("daily-point"))
+            self.assertTrue(app.dashboard.show_daily_averages.get())
             self.assertFalse(app.dashboard.target_checkbox.instate(["disabled"]))
             self.assertTrue(app.dashboard.show_target_bands.get())
             self.assertEqual(len(app.dashboard.chart.find_withtag("target-band")), 2)
-            self.assertEqual(app.dashboard.period.get(), "24 Hrs")
+            self.assertEqual(app.dashboard.period.get(), "7 Days")
             self.assertEqual(app.dashboard.chart_display.get(), "Individual Measurements")
             self.assertEqual(app.dashboard.accessibility.get(), "Normal Vision")
-            self.assertEqual(app.dashboard.line_style.get(), "Straight Lines (Raw)")
+            self.assertFalse(hasattr(app.dashboard, "line_style"))
+            self.assertIn("daily averages", app.dashboard.summary_text.get())
+            app.dashboard.daily_average_checkbox.invoke()
+            self.assertTrue(app.dashboard.chart.find_withtag("raw-point"))
             self.assertIn("individual readings", app.dashboard.summary_text.get())
+            app.dashboard.daily_average_checkbox.invoke()
+            self.assertTrue(app.dashboard.chart.find_withtag("daily-point"))
             app.tabs.select(app.history_tab)
             root.update()
             self.assertEqual(len(app.table.get_children()), 2)
@@ -644,8 +651,6 @@ class ReadingTests(unittest.TestCase):
             app.dashboard.chart_display.event_generate("<<ComboboxSelected>>")
             app.dashboard.accessibility.set("Tritanopia")
             app.dashboard.accessibility.event_generate("<<ComboboxSelected>>")
-            app.dashboard.line_style.set("Hybrid (Raw Dots + Smooth Line)")
-            app.dashboard.line_style.event_generate("<<ComboboxSelected>>")
             app.tabs.select(app.history_tab)
             root.update()
             app.tabs.select(app.dashboard)
@@ -654,7 +659,6 @@ class ReadingTests(unittest.TestCase):
             self.assertEqual(app.dashboard.period.get(), "7 Days")
             self.assertEqual(app.dashboard.chart_display.get(), "Morning Sessions")
             self.assertEqual(app.dashboard.accessibility.get(), "Tritanopia")
-            self.assertEqual(app.dashboard.line_style.get(), "Hybrid (Raw Dots + Smooth Line)")
 
             next_root = tk.Tk()
             next_root.attributes("-alpha", 0.0)
@@ -662,10 +666,9 @@ class ReadingTests(unittest.TestCase):
             next_app = ReadingDisplay(next_root, data, data, database)
             next_root.update()
             self.assertTrue(next_app.dashboard.show_target_bands.get())
-            self.assertEqual(next_app.dashboard.period.get(), "24 Hrs")
+            self.assertEqual(next_app.dashboard.period.get(), "7 Days")
             self.assertEqual(next_app.dashboard.chart_display.get(), "Individual Measurements")
             self.assertEqual(next_app.dashboard.accessibility.get(), "Normal Vision")
-            self.assertEqual(next_app.dashboard.line_style.get(), "Straight Lines (Raw)")
 
     def test_dashboard_startup_reports_read_failure_and_can_retry(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -702,16 +705,12 @@ class ReadingTests(unittest.TestCase):
             app.tabs.select(dashboard)
             root.update()
             frame = root.nametowidget(dashboard)
-            dates = next(
-                widget for widget in frame.winfo_children()
-                if widget.winfo_class() == "TLabelframe" and widget.cget("text") == "Chart date range"
-            )
-            widgets = dates.winfo_children()
-            period = next(widget for widget in widgets if widget.winfo_class() == "TCombobox")
-            entries = [widget for widget in widgets if widget.winfo_class() == "TEntry"]
-            buttons = {widget.cget("text"): widget for widget in widgets if widget.winfo_class() == "TButton"}
-            calendars = (buttons["Choose From date"], buttons["Choose To date"])
+            period = frame.period
+            entries = frame.date_controls[::2]
+            calendars = frame.date_controls[1::2]
+            buttons = {"Apply": frame.apply_button}
             self.assertEqual(len(entries), 2)
+            self.assertFalse(frame.custom_dates.winfo_manager())
             for control in (*entries, *calendars):
                 self.assertTrue(control.instate(["disabled"]))
             for button in calendars:
@@ -721,6 +720,7 @@ class ReadingTests(unittest.TestCase):
             period.set("Custom")
             period.event_generate("<<ComboboxSelected>>")
             root.update()
+            self.assertEqual(frame.custom_dates.winfo_manager(), "pack")
             for control in (*entries, *calendars):
                 self.assertTrue(control.instate(["!disabled"]))
             self.assertTrue(buttons["Apply"].instate(["!disabled"]))
@@ -749,10 +749,36 @@ class ReadingTests(unittest.TestCase):
             root.update()
             for control in (*entries, *calendars):
                 self.assertTrue(control.instate(["disabled"]))
+            self.assertFalse(frame.custom_dates.winfo_manager())
             period.set("Custom")
             period.event_generate("<<ComboboxSelected>>")
             root.update()
             self.assertEqual(entries[1].get(), "02/03/2025")
+
+    def test_dashboard_long_custom_range(self):
+        with tempfile.TemporaryDirectory() as folder:
+            data = Path(folder)
+            database = data / "readings.sqlite3"
+            today = date.today()
+            old = today - timedelta(days=800)
+            recent = today - timedelta(days=180)
+            archive_readings(database, [
+                (f"{old.isoformat()} 09:00:00", 110, 70, 60, 0, 0),
+                (f"{recent.isoformat()} 09:00:00", 120, 80, 65, 0, 0),
+            ])
+            root = tk.Tk()
+            root.withdraw()
+            self.addCleanup(root.destroy)
+            app = ReadingDisplay(root, data, data, database)
+            dashboard = app.dashboard
+            self.assertEqual(app.range_dropdown.get(), "All Readings")
+            dashboard.period.set("Custom")
+            dashboard.period.event_generate("<<ComboboxSelected>>")
+            dashboard.from_date.set(old.strftime("%d/%m/%Y"))
+            dashboard.to_date.set(today.strftime("%d/%m/%Y"))
+            dashboard.apply_button.invoke()
+            self.assertEqual(dashboard.active_period, "Custom")
+            self.assertEqual(dashboard.chart_data.reading_count, 2)
 
     def test_dashboard_charts_apply_ranges_and_reload_saved_readings(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -774,7 +800,7 @@ class ReadingTests(unittest.TestCase):
             app.tabs.select(app.dashboard)
             root.update()
             dashboard = app.dashboard
-            self.assertEqual(dashboard.target_checkbox.cget("text"), "Show personal blood pressure ranges")
+            self.assertEqual(dashboard.target_checkbox.cget("text"), "Show personal ranges")
             dashboard.period.set("24 Hrs")
             dashboard.period.event_generate("<<ComboboxSelected>>")
             root.update()
@@ -823,8 +849,7 @@ class ReadingTests(unittest.TestCase):
             self.assertEqual(dashboard.period.get(), "Custom")
             self.assertIs(dashboard.chart_data, previous)
             self.assertIn("out of date", dashboard.summary_text.get())
-            dashboard.line_style.set("Straight Lines (Raw)")
-            dashboard.line_style.event_generate("<<ComboboxSelected>>")
+            dashboard.daily_average_checkbox.invoke()
             self.assertIn("out of date", dashboard.summary_text.get())
 
     def test_dashboard_refresh_button_reloads_current_data_and_preserves_settings(self):
@@ -845,6 +870,7 @@ class ReadingTests(unittest.TestCase):
             app = ReadingDisplay(root, data, data, database)
             root.update()
             dashboard = app.dashboard
+            dashboard.daily_average_checkbox.invoke()
             dashboard.chart_display.set("Morning Sessions")
             dashboard.chart_display.event_generate("<<ComboboxSelected>>")
             dashboard.period.set("Custom")
@@ -854,8 +880,6 @@ class ReadingTests(unittest.TestCase):
             dashboard.apply_button.invoke()
             dashboard.accessibility.set("Deuteranopia")
             dashboard.accessibility.event_generate("<<ComboboxSelected>>")
-            dashboard.line_style.set("Hybrid (Raw Dots + Smooth Line)")
-            dashboard.line_style.event_generate("<<ComboboxSelected>>")
             dashboard.target_checkbox.invoke()
             dashboard.from_date.set("pending edit")
             archive_readings(database, [
@@ -872,7 +896,6 @@ class ReadingTests(unittest.TestCase):
             self.assertEqual(dashboard.period.get(), "Custom")
             self.assertEqual(dashboard.chart_display.get(), "Morning Sessions")
             self.assertEqual(dashboard.palette_name, "Deuteranopia")
-            self.assertEqual(dashboard.line_style_name, "Hybrid (Raw Dots + Smooth Line)")
             self.assertFalse(dashboard.show_target_bands.get())
             self.assertEqual(dashboard.targets, Targets(105, 145, 65, 95))
             self.assertIn("Readings shown: 2 of 2", dashboard.summary_text.get())
@@ -941,8 +964,7 @@ class ReadingTests(unittest.TestCase):
             root.update()
             dashboard = app.dashboard
             self.assertEqual(dashboard.active_display_mode, "Individual Measurements")
-            dashboard.line_style.set("Straight Lines (Raw)")
-            dashboard.line_style.event_generate("<<ComboboxSelected>>")
+            dashboard.daily_average_checkbox.invoke()
             dashboard.accessibility.set("Deuteranopia")
             dashboard.accessibility.event_generate("<<ComboboxSelected>>")
             dashboard.period.set("24 Hrs")
@@ -964,17 +986,11 @@ class ReadingTests(unittest.TestCase):
             self.assertIn("Display: Morning Sessions", dashboard.summary_text.get())
             self.assertEqual(len(dashboard.chart.find_withtag("target-band")), 2)
             self.assertEqual(dashboard.palette_name, "Deuteranopia")
-            self.assertEqual(dashboard.line_style_name, "Straight Lines (Raw)")
-            dashboard.line_style.set("Smoothed Trend Line")
-            dashboard.line_style.event_generate("<<ComboboxSelected>>")
             self.assertEqual(
                 (dashboard.chart_data.pressure[0].systolic, dashboard.chart_data.pressure[0].diastolic),
                 (120, 75),
             )
             self.assertEqual(dashboard.chart_data.pulse[0].bpm, 65)
-            self.assertTrue(all("Average (2 readings)" in text for text in dashboard.point_details.values()))
-            dashboard.line_style.set("Straight Lines (Raw)")
-            dashboard.line_style.event_generate("<<ComboboxSelected>>")
 
             dashboard.period.set("30 Days")
             dashboard.period.event_generate("<<ComboboxSelected>>")
@@ -982,17 +998,10 @@ class ReadingTests(unittest.TestCase):
             self.assertEqual((dashboard.chart_data.reading_count, dashboard.chart_data.total), (3, 3))
             self.assertEqual([point.systolic for point in dashboard.chart_data.pressure], [115, 120])
             self.assertEqual([point.bpm for point in dashboard.chart_data.pulse], [65, 65])
-            for style in ("Straight Lines (Raw)", "Smoothed Trend Line", "Hybrid (Raw Dots + Smooth Line)"):
-                dashboard.line_style.set(style)
-                dashboard.line_style.event_generate("<<ComboboxSelected>>")
-                self.assertIn("daily averages", dashboard.summary_text.get())
-                self.assertEqual(len(dashboard.point_details), 6)
-                self.assertTrue(any("Daily average (2 readings)" in text and "120/75 mmHg" in text
-                                    for text in dashboard.point_details.values()))
-                if style != "Straight Lines (Raw)":
-                    self.assertIn("3-day moving average", dashboard.summary_text.get())
-            dashboard.line_style.set("Straight Lines (Raw)")
-            dashboard.line_style.event_generate("<<ComboboxSelected>>")
+            self.assertIn("daily averages", dashboard.summary_text.get())
+            self.assertEqual(len(dashboard.point_details), 6)
+            self.assertTrue(any("Daily average (2 readings)" in text and "120/75 mmHg" in text
+                                for text in dashboard.point_details.values()))
 
             dashboard.period.set("Custom")
             dashboard.period.event_generate("<<ComboboxSelected>>")
@@ -1058,16 +1067,16 @@ class ReadingTests(unittest.TestCase):
                 and dashboard.chart.itemcget(item, "text")
                 == "No readings assigned to morning sessions in this range"
             ]
-            self.assertEqual(len(empty_labels), 2)
+            self.assertEqual(len(empty_labels), 1)
             previous = dashboard.chart_data
             with (
                 patch("bp_app.display.list_session_readings", side_effect=sqlite3.DatabaseError("unavailable")),
                 patch("bp_app.dashboard.messagebox.showerror") as error,
             ):
-                dashboard.period.set("7 Days")
+                dashboard.period.set("24 Hrs")
                 dashboard.period.event_generate("<<ComboboxSelected>>")
             error.assert_called_once()
-            self.assertEqual(dashboard.period.get(), "24 Hrs")
+            self.assertEqual(dashboard.period.get(), "7 Days")
             self.assertEqual(dashboard.chart_display.get(), "Morning Sessions")
             self.assertIs(dashboard.chart_data, previous)
 
@@ -1108,7 +1117,7 @@ class ReadingTests(unittest.TestCase):
             self.assertIn("entire date range", dashboard.target_status.get())
 
             palettes = {
-                "Normal Vision": ("#db6a00", "#0072b2"),
+                "Normal Vision": ("#0053c6", "#df2525"),
                 "Protanopia": ("#D55E00", "#0072B2"),
                 "Deuteranopia": ("#EE6677", "#4477AA"),
                 "Tritanopia": ("#D95F02", "#7570B3"),
@@ -1117,17 +1126,14 @@ class ReadingTests(unittest.TestCase):
             for palette, colors in palettes.items():
                 dashboard.accessibility.set(palette)
                 dashboard.accessibility.event_generate("<<ComboboxSelected>>")
-                for style in ("Straight Lines (Raw)", "Smoothed Trend Line", "Hybrid (Raw Dots + Smooth Line)"):
-                    dashboard.line_style.set(style)
-                    dashboard.line_style.event_generate("<<ComboboxSelected>>")
-                    root.update()
-                    self.assertEqual(len(dashboard.chart.find_withtag("target-band")), 2)
-                    self.assertEqual(len(dashboard.chart.find_withtag("target-legend")), 2)
-                    self.assertFalse(dashboard.chart.find_withtag("target-value"))
-                    for name, color in zip(("systolic", "diastolic"), colors):
-                        boundary = dashboard.chart.find_withtag(f"{name}-target-boundary")[0]
-                        self.assertEqual(dashboard.chart.itemcget(boundary, "fill").lower(), color.lower())
-                    self.assertTrue(dashboard.point_details)
+                root.update()
+                self.assertEqual(len(dashboard.chart.find_withtag("target-band")), 2)
+                self.assertEqual(len(dashboard.chart.find_withtag("target-legend")), 2)
+                self.assertFalse(dashboard.chart.find_withtag("target-value"))
+                for name, color in zip(("systolic", "diastolic"), colors):
+                    boundary = dashboard.chart.find_withtag(f"{name}-target-boundary")[0]
+                    self.assertEqual(dashboard.chart.itemcget(boundary, "fill").lower(), color.lower())
+                self.assertTrue(dashboard.point_details)
             dashboard.period.set("24 Hrs")
             dashboard.period.event_generate("<<ComboboxSelected>>")
             root.update()
@@ -1212,6 +1218,7 @@ class ReadingTests(unittest.TestCase):
             app.tabs.select(app.dashboard)
             root.update()
             dashboard = app.dashboard
+            dashboard.daily_average_checkbox.invoke()
             self.assertTrue(dashboard.show_range("Custom", (date(2026, 1, 1), date(2026, 1, 8))))
             root.update()
             chart = dashboard.chart
@@ -1234,30 +1241,13 @@ class ReadingTests(unittest.TestCase):
                     self.assertGreaterEqual(top, 0)
                     self.assertLessEqual(right, chart.winfo_width())
                     self.assertLessEqual(bottom, chart.winfo_height())
-            dashboard.line_style.set("Smoothed Trend Line")
-            dashboard.line_style.event_generate("<<ComboboxSelected>>")
-            root.update()
-            average = (
-                "3-bucket moving average\nDates: 01/01/2026 - 08/01/2026\nAverage (3 readings)\n"
-                "Blood pressure: 122/82 mmHg\nBpm: 68"
-            )
-            for series in ("systolic", "diastolic", "pulse"):
-                marker = next(
-                    item for item, text in dashboard.point_details.items()
-                    if text == average and f"{series}-series" in chart.gettags(item)
-                )
-                x1, y1, x2, y2 = chart.coords(marker)
-                chart.event_generate("<Motion>", x=int((x1 + x2) / 2), y=int((y1 + y2) / 2))
-                root.update()
-                tooltip = next(item for item in chart.find_withtag("point-tooltip") if chart.type(item) == "text")
-                self.assertEqual(chart.itemcget(tooltip, "text"), average)
             chart.event_generate("<Leave>")
             root.update()
             self.assertFalse(chart.find_withtag("point-tooltip"))
             self.assertTrue(dashboard.show_range("24 Hrs"))
             self.assertFalse(chart.find_withtag("point-tooltip"))
 
-    def test_dashboard_line_style_switching_preserves_data_and_accessibility(self):
+    def test_dashboard_raw_points_keep_accessibility_without_line_style_selector(self):
         with tempfile.TemporaryDirectory() as folder:
             data = Path(folder)
             database = data / "readings.sqlite3"
@@ -1274,44 +1264,26 @@ class ReadingTests(unittest.TestCase):
             app.tabs.select(app.dashboard)
             root.update()
             dashboard = app.dashboard
+            dashboard.daily_average_checkbox.invoke()
             dashboard.period.set("24 Hrs")
             dashboard.period.event_generate("<<ComboboxSelected>>")
             dashboard.accessibility.set("Protanopia")
             dashboard.accessibility.event_generate("<<ComboboxSelected>>")
             root.update()
             data_before = dashboard.chart_data
-            styles = ("Straight Lines (Raw)", "Smoothed Trend Line", "Hybrid (Raw Dots + Smooth Line)")
-            self.assertEqual(tuple(dashboard.line_style.cget("values")), styles)
-            self.assertEqual(dashboard.line_style.get(), styles[0])
-            self.assertGreater(dashboard.line_style.winfo_width(), 100)
-            for style in styles:
-                dashboard.line_style.set(style)
-                dashboard.line_style.event_generate("<<ComboboxSelected>>")
-                root.update()
-                self.assertIs(dashboard.chart_data, data_before)
-                self.assertEqual(dashboard.palette_name, "Protanopia")
-                chart = dashboard.chart
-                diastolic = chart.find_withtag("diastolic-series")
-                line = next(item for item in diastolic if chart.type(item) == "line")
-                self.assertTrue(chart.itemcget(line, "dash"))
-                self.assertTrue(all(
-                    chart.type(item) == "rectangle" for item in diastolic if chart.type(item) != "line"
-                ))
-                if style == styles[1]:
-                    self.assertIn("spikes may be hidden", dashboard.summary_text.get())
-                    self.assertTrue(chart.find_withtag("trend-point"))
-                else:
-                    self.assertTrue(chart.find_withtag("raw-point"))
-                    self.assertTrue(any("180/95" in text for text in dashboard.point_details.values()))
-            dashboard.line_style.set("Unsupported")
-            dashboard.line_style.event_generate("<<ComboboxSelected>>")
-            self.assertEqual(dashboard.line_style.get(), styles[2])
-            self.assertIn("Unrecognized", dashboard.accessibility_status.get())
+            self.assertFalse(hasattr(dashboard, "line_style"))
+            chart = dashboard.chart
+            self.assertTrue(chart.find_withtag("raw-point"))
+            self.assertTrue(any("180/95" in text for text in dashboard.point_details.values()))
+            self.assertTrue(all(chart.type(item) == "rectangle"
+                                for item in chart.find_withtag("diastolic-series")))
+            self.assertTrue(chart.itemcget(chart.find_withtag("pulse-line")[0], "dash"))
             app.tabs.select(app.history_tab)
             root.update()
             app.tabs.select(dashboard)
             root.update()
-            self.assertEqual(dashboard.line_style.get(), styles[2])
+            self.assertEqual(dashboard.chart_data, data_before)
+            self.assertEqual(dashboard.palette_name, "Protanopia")
 
     def test_dashboard_accessibility_palettes_recolour_series_and_legends(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1329,6 +1301,7 @@ class ReadingTests(unittest.TestCase):
             app.tabs.select(app.dashboard)
             root.update()
             dashboard = app.dashboard
+            dashboard.daily_average_checkbox.invoke()
             dashboard.period.set("24 Hrs")
             dashboard.period.event_generate("<<ComboboxSelected>>")
             root.update()
@@ -1340,7 +1313,7 @@ class ReadingTests(unittest.TestCase):
                 "Deuteranopia": ("#EE6677", "#4477AA", "#228833"),
                 "Tritanopia": ("#D95F02", "#7570B3", "#1B9E77"),
                 "Dyslexia": ("#db6a00", "#0072b2", "#009b73"),
-                "Normal Vision": ("#db6a00", "#0072b2", "#009b73"),
+                "Normal Vision": ("#0053c6", "#df2525", "#6a2aca"),
             }
             self.assertEqual(
                 tuple(dashboard.accessibility.cget("values")),
@@ -1358,18 +1331,18 @@ class ReadingTests(unittest.TestCase):
                 ):
                     items = chart.find_withtag(f"{series}-series")
                     self.assertTrue(items)
-                    self.assertTrue(all(chart.itemcget(item, "fill").lower() == color.lower() for item in items))
+                    self.assertTrue(all(
+                        chart.itemcget(item, "outline" if series == "pulse" else "fill").lower() == color.lower()
+                        for item in items
+                    ))
                     symbols = chart.find_withtag(f"{legend}-legend-symbol")
                     self.assertEqual(len(symbols), 2)
                     self.assertTrue(all(chart.itemcget(item, "fill").lower() == color.lower() for item in symbols))
                 diastolic = chart.find_withtag("diastolic-series")
-                line = next(item for item in diastolic if chart.type(item) == "line")
-                markers = [item for item in diastolic if chart.type(item) != "line"]
+                markers = list(diastolic)
                 if name in ("Normal Vision", "Dyslexia"):
-                    self.assertFalse(chart.itemcget(line, "dash"))
                     self.assertTrue(all(chart.type(item) == "oval" for item in markers))
                 else:
-                    self.assertTrue(chart.itemcget(line, "dash"))
                     self.assertTrue(all(chart.type(item) == "rectangle" for item in markers))
                     x1, y1, x2, y2 = chart.coords(markers[0])
                     chart.event_generate("<Motion>", x=int((x1 + x2) / 2), y=int((y1 + y2) / 2))
@@ -1455,7 +1428,7 @@ class ReadingTests(unittest.TestCase):
             root.update()
             self.assertEqual(chart.cget("background"), "white")
             self.assertTrue(all(
-                chart.itemcget(item, "fill").lower() == "#e5e5e5" for item in chart.find_withtag("chart-grid")
+                chart.itemcget(item, "fill").lower() == "#dce4ec" for item in chart.find_withtag("chart-grid")
             ))
             dashboard.accessibility.set("Normal Vision")
             dashboard.accessibility.event_generate("<<ComboboxSelected>>")
@@ -2003,15 +1976,12 @@ class ReadingTests(unittest.TestCase):
             root.update()
             labels = {
                 widget.cget("text"): widget
-                for widget in app.from_entry.master.winfo_children()
+                for group in (app.from_entry.master, app.to_entry.master)
+                for widget in group.winfo_children()
                 if widget.winfo_class() == "TLabel"
             }
-            controls = (
-                labels["From (DD/MM/YYYY):"], app.from_entry, app.from_calendar_button,
-                labels["To (DD/MM/YYYY):"], app.to_entry, app.to_calendar_button, app.apply_button,
-            )
-            for left, right in zip(controls, controls[1:]):
-                self.assertEqual(right.winfo_x() - left.winfo_x() - left.winfo_width(), 8)
+            self.assertIn("From (DD/MM/YYYY):", labels)
+            self.assertIn("To (DD/MM/YYYY):", labels)
             for button in (app.from_calendar_button, app.to_calendar_button):
                 self.assertEqual(str(button.cget("compound")), "image")
                 self.assertGreaterEqual(len(button.cget("image")), 3)

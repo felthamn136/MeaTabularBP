@@ -5,8 +5,7 @@ import tkinter as tk
 from datetime import date, datetime
 from tkinter import messagebox, ttk
 
-from .branding import create_brand_label
-from .dashboard import round_chart_value
+from .dashboard import WrappingFrame, round_chart_value
 from .date_picker import format_custom_date
 from .sessions import (
     SessionConflictError, change_session_status, create_session, delete_session,
@@ -41,7 +40,7 @@ def session_result(session):
 
 class MeasurementSessions(ttk.Frame):
     def __init__(self, parent, database, open_calendar, parse_date, calendar_icons, brand_image=None):
-        super().__init__(parent, padding=8)
+        super().__init__(parent, padding=8, style="Dashboard.TFrame")
         self.database = database
         self.parse_date = parse_date
         self.sessions = {}
@@ -52,92 +51,121 @@ class MeasurementSessions(ttk.Frame):
         self.selection_text = tk.StringVar(master=self, value="No session selected.")
         self.status = tk.StringVar(master=self, value="Open Measurement Sessions to load sessions.")
 
-        self.brand_label = create_brand_label(self, brand_image)
-        if self.brand_label is not None:
-            self.brand_label.grid(row=0, column=1, rowspan=3, sticky="ne", padx=(8, 0))
-        ttk.Label(self, text="Patient-selected measurement sessions", font=("TkDefaultFont", 11, "bold")).grid(
-            row=0, column=0, sticky="w"
+        options = ttk.Frame(self, padding=(8, 6), style="DashboardCard.TFrame", relief="solid", borderwidth=1)
+        options.grid(row=0, column=0, sticky="ew", pady=(0, 6))
+        guidance = ttk.Label(
+            options, text="Patient-selected sessions: review automatic assignments or manually assign readings. "
+                          "Timing guidance is not medical advice.",
+            style="DashboardCard.TLabel", justify="left",
         )
-        ttk.Label(self, text="Choose a session and measurements, then confirm assignment. Original readings remain unchanged.").grid(
-            row=1, column=0, sticky="w", pady=(2, 5)
-        )
-        controls = ttk.Frame(self)
-        controls.grid(row=2, column=0, sticky="w", pady=(0, 5))
-        ttk.Label(controls, text="Session:").pack(side="left")
+        guidance.pack(fill="x", pady=(1, 4))
+        options.bind("<Configure>", lambda event: guidance.configure(wraplength=max(1, event.width - 18)))
+        controls = WrappingFrame(options, style="DashboardCard.TFrame", gap=8)
+        controls.pack(fill="x")
+        period_group = ttk.Frame(controls, style="DashboardCard.TFrame")
+        ttk.Label(period_group, text="Session", style="DashboardMuted.TLabel").pack(side="left")
         self.period_dropdown = ttk.Combobox(
-            controls, textvariable=self.period, values=("Morning", "Evening"), state="readonly", width=10
+            period_group, textvariable=self.period, values=("Morning", "Evening"), state="readonly", width=10
         )
-        self.period_dropdown.pack(side="left", padx=(5, 12))
-        ttk.Label(controls, text="Date (DD/MM/YYYY):").pack(side="left")
-        self.date_entry = ttk.Entry(controls, textvariable=self.session_date, width=12)
+        self.period_dropdown.pack(side="left", padx=(5, 0))
+        controls.add(period_group)
+        date_group = ttk.Frame(controls, style="DashboardCard.TFrame")
+        ttk.Label(date_group, text="Date (DD/MM/YYYY):", style="DashboardMuted.TLabel").pack(side="left")
+        self.date_entry = ttk.Entry(date_group, textvariable=self.session_date, width=12)
         self.date_entry.pack(side="left", padx=(5, 8))
         self.calendar_button = ttk.Button(
-            controls, text="Choose session date", image=(calendar_icons[0], "disabled", calendar_icons[1]),
+            date_group, text="Choose session date", image=(calendar_icons[0], "disabled", calendar_icons[1]),
             compound="image", width=3, command=lambda: open_calendar(self.session_date),
         )
-        self.calendar_button.pack(side="left", padx=(0, 8))
-        self.start_button = ttk.Button(controls, text="Start Session", command=self.start_session)
-        self.start_button.pack(side="left")
+        self.calendar_button.pack(side="left")
+        controls.add(date_group)
+        self.start_button = ttk.Button(
+            controls, text="Start Session", command=self.start_session, style="DashboardPrimary.TButton",
+        )
+        controls.add(self.start_button)
 
-        session_frame = ttk.Frame(self)
-        session_frame.grid(row=3, column=0, columnspan=2, sticky="nsew")
-        session_frame.rowconfigure(0, weight=1)
+        session_frame = ttk.Frame(self, padding=(8, 5), style="DashboardCard.TFrame", relief="solid", borderwidth=1)
+        session_frame.grid(row=1, column=0, sticky="nsew")
+        session_frame.rowconfigure(1, weight=1)
         session_frame.columnconfigure(0, weight=1)
+        actions = WrappingFrame(session_frame, style="DashboardCard.TFrame", gap=8)
+        actions.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        actions.add(ttk.Label(actions, text="SESSIONS", style="DashboardMuted.TLabel"))
+        self.resume_button = ttk.Button(actions, text="Resume Selected", command=lambda: self.change_status("in_progress"),
+                                        style="Dashboard.TButton")
+        self.finish_button = ttk.Button(actions, text="Finish Selected", command=lambda: self.change_status("completed"),
+                                        style="Dashboard.TButton")
+        self.delete_button = ttk.Button(actions, text="Delete Selected", command=self.delete, style="Dashboard.TButton")
+        for button in (self.resume_button, self.finish_button, self.delete_button,
+                       ttk.Button(actions, text="Refresh Sessions", command=self.refresh, style="Dashboard.TButton")):
+            actions.add(button)
         self.sessions_table = self.make_table(session_frame, (
             ("id", "ID", 55), ("date", "Date", 100), ("period", "Session", 90),
             ("status", "Status", 100), ("started", "Started", 155), ("finished", "Finished", 155),
         ), "browse")
         self.sessions_table.bind("<<TreeviewSelect>>", self.show_selection)
-        actions = ttk.Frame(session_frame)
-        actions.grid(row=1, column=0, sticky="w", pady=(4, 0))
-        self.resume_button = ttk.Button(actions, text="Resume Selected", command=lambda: self.change_status("in_progress"))
-        self.resume_button.pack(side="left", padx=(0, 8))
-        self.finish_button = ttk.Button(actions, text="Finish Selected", command=lambda: self.change_status("completed"))
-        self.finish_button.pack(side="left", padx=(0, 8))
-        self.delete_button = ttk.Button(actions, text="Delete Selected", command=self.delete)
-        self.delete_button.pack(side="left", padx=(0, 8))
-        ttk.Button(actions, text="Refresh Sessions", command=self.refresh).pack(side="left")
-        ttk.Label(session_frame, textvariable=self.selection_text).grid(row=2, column=0, sticky="w", pady=(3, 0))
+        selection = ttk.Label(session_frame, textvariable=self.selection_text, style="DashboardCard.TLabel", justify="left")
+        selection.grid(row=2, column=0, sticky="ew", pady=(3, 0))
+        session_frame.bind("<Configure>", lambda event: selection.configure(wraplength=max(1, event.width - 18)))
 
-        assignment_frame = ttk.LabelFrame(self, text="Patient-confirmed measurement assignment", padding=5)
-        assignment_frame.grid(row=4, column=0, columnspan=2, sticky="nsew", pady=(8, 0))
-        assignment_frame.rowconfigure(0, weight=1)
+        assignment_frame = ttk.Frame(self, padding=(8, 5), style="DashboardCard.TFrame", relief="solid", borderwidth=1)
+        assignment_frame.grid(row=2, column=0, sticky="nsew", pady=(6, 0))
+        assignment_frame.rowconfigure(1, weight=1)
         assignment_frame.columnconfigure(0, weight=1)
+        ttk.Label(assignment_frame, text="PATIENT-CONFIRMED MEASUREMENT ASSIGNMENT",
+                  style="DashboardMuted.TLabel").grid(row=0, column=0, sticky="w")
         self.readings_table = self.make_table(assignment_frame, (
             ("id", "ID", 55), ("datetime", "Measurement date/time", 170),
             ("pressure", "Blood pressure", 140), ("pulse", "Pulse", 90),
             ("session", "Assigned session", 240),
         ), "extended")
-        actions = ttk.Frame(assignment_frame)
-        actions.grid(row=1, column=0, sticky="w", pady=(4, 0))
-        self.assign_button = ttk.Button(actions, text="Assign / Reassign Selected", command=self.assign)
-        self.assign_button.pack(side="left", padx=(0, 8))
-        self.unassign_button = ttk.Button(actions, text="Unassign Selected", command=self.unassign)
-        self.unassign_button.pack(side="left", padx=(0, 8))
-        ttk.Button(actions, text="Refresh Measurements", command=self.refresh).pack(side="left")
+        actions = WrappingFrame(assignment_frame, style="DashboardCard.TFrame", gap=8)
+        actions.grid(row=2, column=0, sticky="ew", pady=(4, 0))
+        self.assign_button = ttk.Button(
+            actions, text="Assign / Reassign Selected", command=self.assign, style="DashboardPrimary.TButton",
+        )
+        self.unassign_button = ttk.Button(actions, text="Unassign Selected", command=self.unassign,
+                                          style="Dashboard.TButton")
+        for button in (
+            self.assign_button, self.unassign_button,
+            ttk.Button(actions, text="Select Unassigned", command=self.select_unassigned, style="Dashboard.TButton"),
+            ttk.Button(actions, text="Refresh Measurements", command=self.refresh, style="Dashboard.TButton"),
+        ):
+            actions.add(button)
 
-        summary_frame = ttk.LabelFrame(self, text="Session summaries (descriptive only)", padding=5)
-        summary_frame.grid(row=5, column=0, columnspan=2, sticky="nsew", pady=(8, 0))
-        summary_frame.rowconfigure(0, weight=1)
+        summary_frame = ttk.Frame(self, padding=(8, 5), style="DashboardCard.TFrame", relief="solid", borderwidth=1)
+        summary_frame.grid(row=3, column=0, sticky="nsew", pady=(6, 0))
+        summary_frame.rowconfigure(1, weight=1)
         summary_frame.columnconfigure(0, weight=1)
+        summary_header = WrappingFrame(summary_frame, style="DashboardCard.TFrame", gap=8)
+        summary_header.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        summary_header.add(ttk.Label(summary_header, text="SESSION SUMMARIES (DESCRIPTIVE ONLY)",
+                                     style="DashboardMuted.TLabel"))
+        summary_header.add(ttk.Button(summary_header, text="Refresh Summaries", command=self.refresh,
+                                      style="Dashboard.TButton"))
         self.summary_table = self.make_table(summary_frame, (
             ("id", "ID", 55), ("date", "Date", 100), ("period", "Type", 80),
             ("status", "Status", 100), ("count", "Readings", 75), ("result", "Result", 300),
         ), "browse")
-        ttk.Button(summary_frame, text="Refresh Summaries", command=self.refresh).grid(row=1, column=0, sticky="w", pady=(4, 0))
-        ttk.Label(self, textvariable=self.status).grid(row=6, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        status = ttk.Label(self, textvariable=self.status, style="DashboardBrand.TLabel", font="TkDefaultFont",
+                           justify="left")
+        status.grid(row=4, column=0, sticky="ew", pady=(4, 0))
+        self.bind("<Configure>", lambda event: status.configure(wraplength=max(1, event.width - 18)), add="+")
         self.columnconfigure(0, weight=1)
-        self.rowconfigure(3, weight=2, minsize=95)
-        self.rowconfigure(4, weight=2, minsize=95)
-        self.rowconfigure(5, weight=1, minsize=75)
+        self.rowconfigure(1, weight=1, minsize=95)
+        self.rowconfigure(2, weight=1, minsize=95)
+        self.rowconfigure(3, weight=1, minsize=95)
 
     @staticmethod
     def make_table(parent, columns, selectmode):
-        container = ttk.Frame(parent)
-        container.grid(row=0, column=0, sticky="nsew")
+        container = ttk.Frame(parent, style="DashboardCard.TFrame")
+        container.grid(row=1, column=0, sticky="nsew")
         container.rowconfigure(0, weight=1)
         container.columnconfigure(0, weight=1)
-        table = ttk.Treeview(container, columns=[column[0] for column in columns], show="headings", selectmode=selectmode, height=3)
+        table = ttk.Treeview(
+            container, columns=[column[0] for column in columns], show="headings", selectmode=selectmode, height=3,
+            style="History.Treeview",
+        )
         for key, heading, width in columns:
             table.heading(key, text=heading)
             table.column(key, width=width, minwidth=width, anchor="center")
@@ -197,8 +225,17 @@ class MeasurementSessions(ttk.Frame):
         self.selection_text.set(
             f"Selected: #{session.session_id} - {session.session_date} {session.period.title()} "
             f"({'In progress' if session.status == 'in_progress' else 'Completed'})"
+            + (f" | {session.timing}" if session.timing else "")
             if session else "No session selected."
         )
+
+    def select_unassigned(self):
+        if not self.loaded:
+            self.status.set("Refresh sessions before selecting measurements.")
+            return
+        items = [str(reading.reading_id) for reading in self.readings.values() if reading.session_id is None]
+        self.readings_table.selection_set(items)
+        self.status.set(f"Selected {len(items)} unassigned measurements for review.")
 
     def require_selection(self, table, items, label):
         if not self.loaded:

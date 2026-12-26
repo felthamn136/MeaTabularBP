@@ -63,7 +63,9 @@ class ReportDialog(tk.Toplevel):
         self.period_box.pack(anchor="w", pady=(3, 8))
         ttk.Label(
             content,
-            text=f"Chart settings from Dashboard: {chart_display}; {line_style}; {palette}.\n"
+            text=f"Chart settings from Dashboard: {chart_display}; {palette}. "
+                 f"Report charts use {line_style}.\n"
+                 "Additional charts show daily averages with straight lines. "
                  "Personal blood pressure ranges are always shown. Maximum period: one year.",
             wraplength=500, justify="left",
         ).pack(anchor="w", pady=(0, 8))

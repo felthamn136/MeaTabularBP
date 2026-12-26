@@ -6,6 +6,7 @@ from datetime import datetime
 from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
+from .automatic_sessions import AutomaticSessionSettings, load_settings, save_settings
 from .branding import create_brand_label
 from .gp_details_view import GPDetailsEditor
 from .personal_details_view import PersonalDetailsEditor
@@ -50,23 +51,25 @@ class Settings(ttk.Frame):
         lower.columnconfigure(1, weight=1)
         self.gp_details = GPDetailsEditor(lower, database)
         self.gp_details.grid(row=0, column=0, sticky="new", padx=(0, 12))
-        targets = ttk.LabelFrame(lower, text="Personal blood pressure ranges", padding=12)
-        targets.grid(row=0, column=1, sticky="new")
+        right = ttk.Frame(lower)
+        right.grid(row=0, column=1, sticky="new")
+        targets = ttk.LabelFrame(right, text="Personal blood pressure ranges", padding=8)
+        targets.pack(fill="x")
         ttk.Label(
             targets, text="Enter the ranges agreed with your clinician. No default ranges are set."
-        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 10))
+        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 5))
         self.entries = []
         for row, (label, variable) in enumerate(zip(
             ("Systolic lower (mmHg)", "Systolic upper (mmHg)",
              "Diastolic lower (mmHg)", "Diastolic upper (mmHg)"),
             self.values,
         ), start=1):
-            ttk.Label(targets, text=label).grid(row=row, column=0, sticky="w", padx=(0, 16), pady=4)
+            ttk.Label(targets, text=label).grid(row=row, column=0, sticky="w", padx=(0, 16), pady=2)
             entry = ttk.Entry(targets, textvariable=variable, width=12, state="disabled")
-            entry.grid(row=row, column=1, sticky="w", pady=4)
+            entry.grid(row=row, column=1, sticky="w", pady=2)
             self.entries.append(entry)
         actions = ttk.Frame(targets)
-        actions.grid(row=5, column=0, columnspan=2, sticky="w", pady=(12, 0))
+        actions.grid(row=5, column=0, columnspan=2, sticky="w", pady=(5, 0))
         self.save_button = ttk.Button(actions, text="Save Ranges", command=self.save, state="disabled")
         self.save_button.pack(side="left", padx=(0, 8))
         self.cancel_button = ttk.Button(actions, text="Cancel Changes", command=self.reload, state="disabled")
@@ -76,6 +79,65 @@ class Settings(ttk.Frame):
         ttk.Label(targets, textvariable=self.status).grid(row=6, column=0, columnspan=2, sticky="w", pady=(10, 0))
         for variable in self.values:
             variable.trace_add("write", self.values_changed)
+
+        automatic = ttk.LabelFrame(right, text="Bluetooth session assignment", padding=8)
+        self.automatic_frame = automatic
+        automatic.pack(fill="x", pady=(8, 0))
+        self.automatic_snapshot = None
+        self.automatic_loaded = False
+        self.automatic_enabled = tk.BooleanVar(master=self, value=False)
+        self.wake_time = tk.StringVar(master=self)
+        self.bed_time = tk.StringVar(master=self)
+        ttk.Checkbutton(automatic, text="Automatically assign new Bluetooth readings",
+                        variable=self.automatic_enabled).grid(row=0, column=0, columnspan=4, sticky="w")
+        ttk.Label(automatic, text="Wake (HH:MM):").grid(row=1, column=0, sticky="w")
+        ttk.Entry(automatic, textvariable=self.wake_time, width=8).grid(row=1, column=1, padx=(4, 12))
+        ttk.Label(automatic, text="Bed (HH:MM):").grid(row=1, column=2, sticky="w")
+        ttk.Entry(automatic, textvariable=self.bed_time, width=8).grid(row=1, column=3, padx=(4, 12))
+        ttk.Button(automatic, text="Save", command=self.save_automatic).grid(row=1, column=4)
+        self.automatic_status = tk.StringVar(master=self, value="Open Settings to load Bluetooth session settings.")
+        ttk.Label(automatic, textvariable=self.automatic_status).grid(row=2, column=0, columnspan=5, sticky="w")
+
+    def automatic_dirty(self):
+        if not self.automatic_loaded:
+            return False
+        saved = self.automatic_snapshot
+        current = (self.automatic_enabled.get(), self.wake_time.get(), self.bed_time.get())
+        return current != ((saved.enabled, saved.wake_time, saved.bed_time) if saved else (False, "", ""))
+
+    def reload_automatic(self):
+        try:
+            snapshot = load_settings(self.database)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            self.automatic_loaded = False
+            self.automatic_status.set("Could not load Bluetooth settings.")
+            messagebox.showerror("Could not load Bluetooth settings", str(exc), parent=self.winfo_toplevel())
+            return False
+        self.automatic_snapshot = snapshot
+        self.automatic_enabled.set(snapshot.enabled if snapshot else False)
+        self.wake_time.set(snapshot.wake_time if snapshot else "")
+        self.bed_time.set(snapshot.bed_time if snapshot else "")
+        self.automatic_loaded = True
+        self.automatic_status.set("Bluetooth settings loaded." if snapshot else "Automatic assignment is off.")
+        return True
+
+    def save_automatic(self):
+        if not self.automatic_loaded:
+            messagebox.showerror("Could not save Bluetooth settings", "Load settings first.", parent=self.winfo_toplevel())
+            return False
+        try:
+            settings = AutomaticSessionSettings(
+                self.automatic_enabled.get(), self.wake_time.get().strip(), self.bed_time.get().strip()
+            )
+            self.automatic_snapshot = save_settings(self.database, self.automatic_snapshot, settings)
+        except (OSError, sqlite3.Error, ValueError) as exc:
+            self.automatic_status.set("Could not save Bluetooth settings; your entries have been kept.")
+            messagebox.showerror("Could not save Bluetooth settings", str(exc), parent=self.winfo_toplevel())
+            return False
+        self.wake_time.set(self.automatic_snapshot.wake_time)
+        self.bed_time.set(self.automatic_snapshot.bed_time)
+        self.automatic_status.set("Bluetooth settings saved.")
+        return True
 
     def backup(self):
         filename = filedialog.asksaveasfilename(
@@ -147,6 +209,7 @@ class Settings(ttk.Frame):
         self.personal_details.reload()
         self.gp_details.reload()
         self.reload()
+        self.reload_automatic()
 
     def save(self):
         if self.snapshot is None:
@@ -176,4 +239,17 @@ class Settings(ttk.Frame):
                     return False
             else:
                 self.set_snapshot(self.snapshot)
+        if self.automatic_dirty():
+            choice = messagebox.askyesnocancel(
+                "Unsaved Bluetooth settings",
+                "Save changes to Bluetooth session settings?\n\nYes: save. No: discard. Cancel: keep editing.",
+                parent=self.winfo_toplevel(),
+            )
+            if choice is None:
+                return False
+            if choice:
+                if not self.save_automatic():
+                    return False
+            elif not self.reload_automatic():
+                return False
         return self.personal_details.confirm_changes() and self.gp_details.confirm_changes()

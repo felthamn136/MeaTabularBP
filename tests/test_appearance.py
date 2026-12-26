@@ -13,6 +13,7 @@ from bp_app.appearance import (
     DARK_BACKGROUND, DARK_DISABLED, DARK_SELECT, DARK_SURFACE, DARK_TEXT, DARK_THEME, load_dark_mode, save_dark_mode,
 )
 from bp_app.branding import set_application_icon
+from bp_app.dashboard import WrappingFrame
 from bp_app.display import ReadingDisplay
 
 
@@ -64,7 +65,7 @@ class AppearanceTests(unittest.TestCase):
         self.addCleanup(self.root.destroy)
         self.app = ReadingDisplay(self.root, self.path, self.path, self.database)
 
-    def test_dashboard_graphic_is_smooth_scaled_and_visible_in_both_modes(self):
+    def test_shared_graphic_and_compact_dashboard_in_both_modes(self):
         self.root.attributes("-alpha", 0)
         self.root.deiconify()
         self.root.update()
@@ -82,18 +83,15 @@ class AppearanceTests(unittest.TestCase):
         for geometry in ("1280x720", "800x600"):
             self.root.geometry(geometry)
             self.root.update()
-            logo = dashboard.brand_label
-            dropdown = dashboard.line_style
-            self.assertGreater(logo.winfo_rootx(), dropdown.winfo_rootx() + dropdown.winfo_width())
-            self.assertEqual(logo.winfo_rooty() + logo.winfo_height(), dropdown.winfo_rooty() + dropdown.winfo_height())
-            self.assertEqual(dropdown.winfo_width(), dropdown.winfo_reqwidth())
+            self.assertTrue(self.app.brand_title.winfo_ismapped())
+            self.assertTrue(dashboard.accessibility.winfo_ismapped())
             self.assertGreaterEqual(dashboard.chart.winfo_height(), 200)
             self.assertTrue(dashboard.chart.find_withtag("chart-axis"))
         self.app.settings.dark_mode_button.invoke()
         self.root.update()
         style = ttk.Style(self.root)
         self.assertEqual(style.lookup("TLabel", "background"), style.lookup("TFrame", "background"))
-        self.assertTrue(dashboard.brand_label.winfo_ismapped())
+        self.assertTrue(self.app.brand_title.winfo_ismapped())
 
     def test_missing_dashboard_graphic_is_reported_without_blocking_app(self):
         with (
@@ -109,17 +107,171 @@ class AppearanceTests(unittest.TestCase):
         self.assertIsNone(app.dashboard.brand_image)
         self.assertEqual(app.tabs.select(), str(app.dashboard))
 
-    def test_all_tabs_show_the_same_logo_without_covering_controls(self):
+    def test_dashboard_wraps_controls_and_gives_chart_more_space(self):
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        dashboard = self.app.dashboard
+        buttons = (
+            dashboard.sync_button, dashboard.manual_entry_button, dashboard.statistics_button,
+            dashboard.import_csv_button, dashboard.refresh_button, dashboard.report_button,
+            dashboard.assessment_button, dashboard.monitoring_protocol_button,
+        )
+        for geometry, min_chart_height in (("1280x720", 420), ("800x600", 230)):
+            with self.subTest(geometry=geometry):
+                self.root.geometry(geometry)
+                self.root.update()
+                self.assertGreaterEqual(dashboard.chart.winfo_height(), min_chart_height)
+                self.assertTrue(all(button.winfo_ismapped() for button in buttons))
+                widgets = [dashboard]
+                for widget in widgets:
+                    widgets.extend(widget.winfo_children())
+                for frame in (widget for widget in widgets if isinstance(widget, WrappingFrame)
+                              and widget.winfo_ismapped()):
+                    items = [item for item in frame.items if item.winfo_ismapped()]
+                    for item in items:
+                        self.assertGreaterEqual(item.winfo_x(), 0)
+                        self.assertGreaterEqual(item.winfo_y(), 0)
+                        self.assertLessEqual(item.winfo_x() + item.winfo_width(), frame.winfo_width())
+                        self.assertLessEqual(item.winfo_y() + item.winfo_height(), frame.winfo_height())
+                        self.assertGreaterEqual(item.winfo_width(), item.winfo_reqwidth())
+                    for index, first in enumerate(items):
+                        for second in items[index + 1:]:
+                            self.assertTrue(
+                                first.winfo_x() + first.winfo_width() <= second.winfo_x()
+                                or second.winfo_x() + second.winfo_width() <= first.winfo_x()
+                                or first.winfo_y() + first.winfo_height() <= second.winfo_y()
+                                or second.winfo_y() + second.winfo_height() <= first.winfo_y()
+                            )
+                self.assertFalse(dashboard.custom_dates.winfo_manager())
+                dashboard.period.set("Custom")
+                dashboard.period.event_generate("<<ComboboxSelected>>")
+                self.root.update()
+                self.assertTrue(all(control.winfo_ismapped() for control in dashboard.date_controls))
+                self.assertTrue(dashboard.apply_button.winfo_ismapped())
+                dashboard.period.set("7 Days")
+                dashboard.period.event_generate("<<ComboboxSelected>>")
+                self.root.update()
+                self.assertFalse(dashboard.custom_dates.winfo_manager())
+
+    def test_history_cards_and_custom_controls_fit_in_both_themes(self):
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        app = self.app
+        app.tabs.select(app.history_tab)
+        style = ttk.Style(self.root)
+        for dark in (False, True):
+            if dark:
+                app.settings.dark_mode_button.invoke()
+            for geometry in ("1280x720", "800x600"):
+                with self.subTest(dark=dark, geometry=geometry):
+                    self.root.geometry(geometry)
+                    app.range_dropdown.set("All Readings")
+                    app.range_dropdown.event_generate("<<ComboboxSelected>>")
+                    self.root.update()
+                    self.assertFalse(app.history_custom_dates.winfo_manager())
+                    history = self.root.nametowidget(app.history_tab)
+                    filters = app.range_dropdown.master.master.master
+                    self.assertGreaterEqual(filters.winfo_width(), history.winfo_width() - 20)
+                    self.assertLess(filters.winfo_height(), app.dashboard.brand_image.height())
+                    widgets = [history]
+                    for widget in widgets:
+                        widgets.extend(widget.winfo_children())
+                    self.assertFalse(any(
+                        isinstance(widget, ttk.Label) and str(widget.cget("image")) == str(app.dashboard.brand_image)
+                        for widget in widgets
+                    ))
+                    self.assertEqual(app.table.cget("style"), "History.Treeview")
+                    self.assertEqual(style.lookup("History.Treeview", "background"),
+                                     style.lookup("DashboardCard.TFrame", "background"))
+                    self.assertGreaterEqual(app.table.winfo_height(), 150)
+                    app.range_dropdown.set("Custom")
+                    app.range_dropdown.event_generate("<<ComboboxSelected>>")
+                    app.active_range_text.set("Active: 01/01/2020 - 31/12/2026")
+                    app.selected_details.set(
+                        "01/01/2026 10:00:00   |   120/80 mmHg   |   Pulse: 70 bpm   |   "
+                        "Movement flag: 0   |   Irregular heartbeat flag: 0   |   "
+                        "Check values: Verify the original; this is not a diagnosis."
+                    )
+                    self.root.update()
+                    controls = (app.from_entry, app.from_calendar_button, app.to_entry,
+                                app.to_calendar_button, app.apply_button, app.note_entry,
+                                app.note_save_button, app.note_cancel_button, app.note_delete_button)
+                    for widget in controls:
+                        self.assertTrue(widget.winfo_ismapped(), str(widget))
+                        self.assertGreaterEqual(widget.winfo_rootx(), history.winfo_rootx())
+                        self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(),
+                                             history.winfo_rootx() + history.winfo_width())
+                        self.assertLessEqual(widget.winfo_rooty() + widget.winfo_height(),
+                                             history.winfo_rooty() + history.winfo_height())
+                    for frame in (app.range_dropdown.master.master, app.history_custom_dates):
+                        items = [item for item in frame.items if item.winfo_ismapped()]
+                        for item in items:
+                            self.assertLessEqual(item.winfo_x() + item.winfo_width(), frame.winfo_width())
+                            self.assertLessEqual(item.winfo_y() + item.winfo_height(), frame.winfo_height())
+                            self.assertGreaterEqual(item.winfo_width(), item.winfo_reqwidth())
+                    self.assertGreaterEqual(app.table.winfo_height(), 100)
+
+    def test_sessions_layout_fits_and_uses_dashboard_styles(self):
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        app = self.app
+        view = app.measurement_sessions
+        app.tabs.select(view)
+        for dark in (False, True):
+            if dark:
+                app.settings.dark_mode_button.invoke()
+            for geometry in ("1280x720", "800x600"):
+                with self.subTest(dark=dark, geometry=geometry):
+                    self.root.geometry(geometry)
+                    self.root.update()
+                    widgets = [view]
+                    for widget in widgets:
+                        widgets.extend(widget.winfo_children())
+                    self.assertFalse(any(
+                        isinstance(widget, ttk.Label) and str(widget.cget("image")) == str(app.dashboard.brand_image)
+                        for widget in widgets
+                    ))
+                    for table in (view.sessions_table, view.readings_table, view.summary_table):
+                        self.assertEqual(table.cget("style"), "History.Treeview")
+                        self.assertTrue(table.winfo_ismapped())
+                        self.assertGreaterEqual(table.winfo_height(), 50)
+                        self.assertLessEqual(table.winfo_rooty() + table.winfo_height(),
+                                             view.winfo_rooty() + view.winfo_height())
+                        self.assertTrue(all(
+                            child.winfo_ismapped() for child in table.master.winfo_children()
+                            if isinstance(child, ttk.Scrollbar)
+                        ))
+                    for widget in widgets:
+                        if not isinstance(widget, (ttk.Button, ttk.Combobox, ttk.Entry)):
+                            continue
+                        self.assertTrue(widget.winfo_ismapped(), str(widget))
+                        self.assertGreaterEqual(widget.winfo_rootx(), view.winfo_rootx())
+                        self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(),
+                                             view.winfo_rootx() + view.winfo_width())
+                        self.assertLessEqual(widget.winfo_rooty() + widget.winfo_height(),
+                                             view.winfo_rooty() + view.winfo_height())
+                    for frame in (widget for widget in widgets if isinstance(widget, WrappingFrame)):
+                        for item in frame.items:
+                            self.assertLessEqual(item.winfo_x() + item.winfo_width(), frame.winfo_width())
+                            self.assertLessEqual(item.winfo_y() + item.winfo_height(), frame.winfo_height())
+                            self.assertGreaterEqual(item.winfo_width(), item.winfo_reqwidth())
+                        for index, first in enumerate(frame.items):
+                            for second in frame.items[index + 1:]:
+                                self.assertTrue(
+                                    first.winfo_x() + first.winfo_width() <= second.winfo_x()
+                                    or second.winfo_x() + second.winfo_width() <= first.winfo_x()
+                                    or first.winfo_y() + first.winfo_height() <= second.winfo_y()
+                                    or second.winfo_y() + second.winfo_height() <= first.winfo_y()
+                                )
+
+    def test_other_tabs_show_the_same_logo_without_covering_controls(self):
         self.root.attributes("-alpha", 0)
         self.root.deiconify()
         self.root.update()
         app = self.app
         image = app.dashboard.brand_image
-        logos = (
-            app.dashboard.brand_label, app.history_brand_label, app.measurement_sessions.brand_label,
-            app.statistics.brand_label, app.medication_register.brand_label, app.settings.brand_label,
-            app.device_brand_label,
-        )
+        logos = (app.statistics.brand_label, app.medication_register.brand_label,
+                 app.settings.brand_label, app.device_brand_label)
 
         def rectangle(widget):
             x, y = widget.winfo_rootx(), widget.winfo_rooty()
@@ -130,14 +282,14 @@ class AppearanceTests(unittest.TestCase):
 
         for geometry in ("1280x720", "800x600"):
             self.root.geometry(geometry)
-            for tab, logo in zip(app.tabs.tabs(), logos):
+            for tab, logo in zip(app.tabs.tabs()[3:], logos):
                 app.tabs.select(tab)
                 self.root.update()
                 frame = self.root.nametowidget(tab)
                 self.assertIs(logo.image, image)
                 self.assertTrue(logo.winfo_ismapped())
-                self.assertEqual((logo.winfo_width(), logo.winfo_height()),
-                                 (app.dashboard.brand_label.winfo_width(), app.dashboard.brand_label.winfo_height()))
+                self.assertGreaterEqual(logo.winfo_width(), image.width())
+                self.assertGreaterEqual(logo.winfo_height(), image.height())
                 self.assertLessEqual(frame.winfo_rootx() + frame.winfo_width() - rectangle(logo)[2], 16)
                 widgets = [frame]
                 for widget in widgets:

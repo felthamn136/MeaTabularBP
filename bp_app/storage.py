@@ -2,6 +2,7 @@
 
 from contextlib import closing
 
+from .automatic_sessions import assign_new_device_readings
 from .readings import normalize_reading
 from .schema import connect_database, database_available, initialize_database
 
@@ -42,12 +43,24 @@ def reading_source(path, timestamp):
     return row[0]
 
 
+def count_unassigned_device_readings(path):
+    with closing(connect_database(path, read_only=True)) as connection:
+        return connection.execute(
+            """SELECT COUNT(*) FROM readings r
+               LEFT JOIN session_readings sr ON sr.reading_id = r.reading_id
+               LEFT JOIN manual_readings m ON m.reading_id = r.reading_id
+               LEFT JOIN imported_readings i ON i.reading_id = r.reading_id
+               WHERE sr.reading_id IS NULL AND m.reading_id IS NULL AND i.reading_id IS NULL"""
+        ).fetchone()[0]
+
+
 def archive_readings(path, rows):
     normalized = [normalize_reading(row) for row in rows]
     initialize_database(path)
     with closing(connect_database(path)) as connection:
         with connection:
             added = duplicates = conflicts = 0
+            added_readings = []
             for row in normalized:
                 cursor = connection.execute(
                     """INSERT INTO readings (datetime, sys, dia, bpm, mov, ihb)
@@ -56,6 +69,7 @@ def archive_readings(path, rows):
                 )
                 if cursor.rowcount:
                     added += 1
+                    added_readings.append((cursor.lastrowid, row[0]))
                 else:
                     existing = connection.execute(
                         "SELECT sys, dia, bpm, mov, ihb FROM readings WHERE datetime = ?",
@@ -65,5 +79,6 @@ def archive_readings(path, rows):
                         duplicates += 1
                     else:
                         conflicts += 1
+            assign_new_device_readings(connection, added_readings)
             readings = stored_readings(connection)
     return readings, added, duplicates, conflicts

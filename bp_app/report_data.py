@@ -85,6 +85,8 @@ class ReportSession:
     period: str
     status: str
     readings: tuple
+    automatic: bool = False
+    wake_time: Optional[str] = None
 
 
 @dataclass(frozen=True)
@@ -152,7 +154,9 @@ def load_report_data(database, options: ReportOptions):
                 {note_join} ORDER BY r.datetime, r.reading_id"""
         ).fetchall()
         session_rows = connection.execute(
-            "SELECT session_id, session_date, period, status FROM sessions ORDER BY session_date, session_id"
+            """SELECT s.session_id, s.session_date, s.period, s.status, a.session_id IS NOT NULL, a.wake_time
+               FROM sessions s LEFT JOIN automatic_sessions a ON a.session_id = s.session_id
+               ORDER BY s.session_date, s.session_id"""
         ).fetchall()
         medication_rows = ()
         event_rows = ()
@@ -192,7 +196,7 @@ def load_report_data(database, options: ReportOptions):
             readings_by_session.setdefault(reading.session_id, []).append(reading)
     sessions = []
     session_ids = set()
-    for session_id, session_date, period, status in session_rows:
+    for session_id, session_date, period, status, automatic, wake_time in session_rows:
         try:
             parsed = date.fromisoformat(session_date)
         except (TypeError, ValueError) as exc:
@@ -204,7 +208,7 @@ def load_report_data(database, options: ReportOptions):
         session_ids.add(session_id)
         assigned = tuple(readings_by_session.get(session_id, ()))
         if options.contains(parsed) or assigned:
-            sessions.append(ReportSession(session_id, parsed, period, status, assigned))
+            sessions.append(ReportSession(session_id, parsed, period, status, assigned, bool(automatic), wake_time))
     if set(readings_by_session) - session_ids:
         raise sqlite3.IntegrityError("A measurement refers to a missing session.")
 

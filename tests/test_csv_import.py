@@ -120,6 +120,8 @@ class CSVImportTests(unittest.TestCase):
     def test_v10_migration_backups_and_rolls_back_on_failure(self):
         archive_readings(self.database, [("2026-01-01 08:00:00", 120, 80, 70, 0, 1)])
         with closing(connect_database(self.database)) as connection, connection:
+            connection.execute("DROP TABLE automatic_sessions")
+            connection.execute("DROP TABLE automatic_session_settings")
             connection.execute("DROP TABLE imported_readings")
             connection.execute("PRAGMA user_version = 10")
         with patch("bp_app.schema.migrate_v10_to_v11", side_effect=sqlite3.DatabaseError("failed")):
@@ -145,6 +147,8 @@ class CSVImportTests(unittest.TestCase):
         database = legacy / "readings.sqlite3"
         initialize_database(database)
         with closing(connect_database(database)) as connection, connection:
+            connection.execute("DROP TABLE automatic_sessions")
+            connection.execute("DROP TABLE automatic_session_settings")
             connection.execute("DROP TABLE imported_readings")
             connection.execute("PRAGMA user_version = 10")
         initialize_database(database)

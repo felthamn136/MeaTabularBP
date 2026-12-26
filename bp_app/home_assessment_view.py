@@ -54,7 +54,8 @@ class HomeAssessmentDialog(tk.Toplevel):
         ttk.Button(dates, text="Load readings", command=self.load_period).pack(side="left", anchor="s")
         ttk.Label(
             content,
-            text="Select readings below, then choose Confirm selected. Confirm day 1 too; it will be excluded "
+            text="Select readings below, then choose Confirm selected. Automatic sessions use tracking days; "
+                 "other readings use calendar dates. Confirm day 1 too; it will be excluded "
                  "from the average. Unassigned readings are not automatically classified. "
                  "The assessment report lists all shown readings, including those not selected.",
             wraplength=950, justify="left",

@@ -14,6 +14,8 @@ from unittest.mock import patch
 from bp_app.device_connection import DeviceSelection, DiscoveredDevice, load_device_selection, save_device_selection
 from bp_app.display import ReadingDisplay, describe_transfer_error
 from bp_app.storage import archive_readings, load_archive
+from bp_app.automatic_sessions import AutomaticSessionSettings, load_settings, save_settings
+from bp_app.sessions import change_session_status, load_session_workspace
 from bp_app.sync_log import sync_log_path
 
 
@@ -45,6 +47,38 @@ class SyncDialogTests(unittest.TestCase):
             time.sleep(0.01)
         self.assertFalse(self.app.busy, "Transfer did not finish")
         self.root.update()
+
+    def test_completed_session_leaves_new_reading_for_review(self):
+        save_settings(self.database, load_settings(self.database), AutomaticSessionSettings(True, "07:00", "23:00"))
+        archive_readings(self.database, [("2026-01-01 08:00:00", 120, 80, 70, 0, 0)])
+        session = load_session_workspace(self.database)[0][0]
+        change_session_status(self.database, session, "completed")
+        with patch("bp_app.service.download_readings", return_value=[
+            ("2026-01-01 08:01:00", 120, 80, 70, 0, 0)
+        ]):
+            dialog = self.open_dialog()
+            dialog.start_button.invoke()
+            self.wait_for_transfer()
+        self.assertIn("1 device reading(s) remain unassigned", dialog.status.get())
+        self.assertEqual(load_session_workspace(self.database)[0][0].reading_count, 1)
+
+    def test_bluetooth_settings_can_be_enabled_and_disabled(self):
+        self.app.tabs.select(self.app.settings)
+        self.root.update()
+        settings = self.app.settings
+        panel = settings.automatic_frame
+        self.assertTrue(panel.winfo_ismapped())
+        self.assertLessEqual(panel.winfo_rooty() + panel.winfo_height(),
+                             settings.winfo_rooty() + settings.winfo_height())
+        self.assertGreaterEqual(panel.winfo_width(), panel.winfo_reqwidth())
+        settings.wake_time.set("18:00")
+        settings.bed_time.set("10:00")
+        settings.automatic_enabled.set(True)
+        self.assertTrue(settings.save_automatic())
+        self.assertTrue(load_settings(self.database).enabled)
+        settings.automatic_enabled.set(False)
+        self.assertTrue(settings.save_automatic())
+        self.assertFalse(load_settings(self.database).enabled)
 
     def test_transfer_requires_monitor_address(self):
         self.app.address.set("")

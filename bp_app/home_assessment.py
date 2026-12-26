@@ -3,7 +3,7 @@
 import sqlite3
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import date, datetime, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Optional
 
 from .date_picker import format_custom_date
@@ -20,6 +20,11 @@ class AssessmentReading:
     session_date: Optional[date]
     session_period: Optional[str]
     session_status: Optional[str]
+    automatic: bool = False
+
+    @property
+    def assessment_day(self):
+        return self.session_date if self.automatic else self.timestamp.date()
 
 
 @dataclass(frozen=True)
@@ -33,7 +38,7 @@ class HomeAssessment:
     def disposition(self, reading):
         if reading.timestamp not in self.selected:
             return "Not selected"
-        if reading.timestamp.date() == self.start:
+        if reading.assessment_day == self.start:
             return "Excluded: day 1"
         return "Included"
 
@@ -73,16 +78,20 @@ def load_assessment_readings(database, start, end):
     with closing(connect_database(database, read_only=True)) as connection:
         rows = connection.execute(
             """SELECT r.datetime, r.sys, r.dia, r.bpm, sr.session_id,
-                      s.session_date, s.period, s.status
+                      s.session_date, s.period, s.status, a.session_id IS NOT NULL
                FROM readings r
                LEFT JOIN session_readings sr ON sr.reading_id = r.reading_id
                LEFT JOIN sessions s ON s.session_id = sr.session_id
-               WHERE r.datetime >= ? AND r.datetime <= ?
+               LEFT JOIN automatic_sessions a ON a.session_id = s.session_id
+                   AND r.datetime >= s.session_date || ' ' || a.wake_time || ':00'
+                   AND r.datetime < datetime(s.session_date || ' ' || a.wake_time || ':00', '+1 day')
+               WHERE (a.session_id IS NOT NULL AND s.session_date BETWEEN ? AND ?)
+                  OR (a.session_id IS NULL AND r.datetime >= ? AND r.datetime <= ?)
                ORDER BY r.datetime""",
-            (f"{start.isoformat()} 00:00:00", f"{end.isoformat()} 23:59:59"),
+            (start.isoformat(), end.isoformat(), f"{start.isoformat()} 00:00:00", f"{end.isoformat()} 23:59:59"),
         ).fetchall()
     result = []
-    for timestamp, systolic, diastolic, pulse, session_id, session_date, period, status in rows:
+    for timestamp, systolic, diastolic, pulse, session_id, session_date, period, status, automatic in rows:
         try:
             parsed = datetime.strptime(timestamp, "%Y-%m-%d %H:%M:%S")
             if parsed.strftime("%Y-%m-%d %H:%M:%S") != timestamp:
@@ -96,7 +105,7 @@ def load_assessment_readings(database, start, end):
             parsed_date is None or period not in ("morning", "evening") or status not in ("in_progress", "completed")
         ):
             raise sqlite3.IntegrityError("A measurement has an invalid session assignment.")
-        result.append(AssessmentReading(parsed, systolic, diastolic, pulse, session_id, parsed_date, period, status))
+        result.append(AssessmentReading(parsed, systolic, diastolic, pulse, session_id, parsed_date, period, status, bool(automatic)))
     return tuple(result)
 
 
@@ -106,7 +115,7 @@ def build_assessment(start, end, candidates, selected):
     selected = frozenset(selected)
     timestamps = [reading.timestamp for reading in candidates]
     if len(set(timestamps)) != len(timestamps) or any(
-        not start <= reading.timestamp.date() <= end for reading in candidates
+        not start <= reading.assessment_day <= end for reading in candidates
     ):
         raise ValueError("The assessment readings do not match the selected period.")
     if not selected:
@@ -129,18 +138,18 @@ def assessment_warnings(assessment):
         warnings.append("The selected period is shorter than 4 days; NICE recommends at least 4 days.")
     if days < 7:
         warnings.append("The selected period is shorter than the 7 days ideally recommended by NICE.")
-    if len({reading.timestamp.date() for reading in selected}) < 4:
+    if len({reading.assessment_day for reading in selected}) < 4:
         warnings.append("Fewer than 4 dates have confirmed readings, including day 1.")
     for offset in range(days):
         day = assessment.start + timedelta(days=offset)
-        day_readings = [reading for reading in selected if reading.timestamp.date() == day]
+        day_readings = [reading for reading in selected if reading.assessment_day == day]
         day_label = format_custom_date(day)
         if not day_readings:
             warnings.append(f"{day_label}: no readings confirmed for this assessment.")
             continue
         if any(reading.session_id is None for reading in day_readings):
             warnings.append(f"{day_label}: some confirmed readings have no assigned session.")
-        if any(reading.session_id is not None and reading.session_date != day for reading in day_readings):
+        if any(not reading.automatic and reading.session_id is not None and reading.session_date != day for reading in day_readings):
             warnings.append(f"{day_label}: some session dates differ from their measurement dates.")
         for period in ("morning", "evening"):
             groups = {}
@@ -160,7 +169,7 @@ def assessment_warnings(assessment):
                     break
     warnings.append(
         "Seated position, usual waking hours, device accuracy and device flags have not been verified. "
-        "Session labels and timestamps are patient-provided."
+        "Session labels may be automatic or patient-selected; timestamps depend on the monitor or patient."
     )
     return tuple(warnings)
 
@@ -169,21 +178,29 @@ def report_assessment_readings(assessment, report):
     sessions = {session.session_id: session for session in report.sessions}
     result = []
     for reading in report.readings:
-        if not assessment.start <= reading.timestamp.date() <= assessment.end:
-            continue
         session = sessions.get(reading.session_id)
         if reading.session_id is not None and session is None:
             raise sqlite3.IntegrityError("An assessment reading refers to a missing session.")
-        result.append(AssessmentReading(
+        automatic = False
+        if session is not None and session.automatic:
+            if session.wake_time is None:
+                raise ValueError("An automatic session is missing its wake time.")
+            wake = datetime.combine(session.session_date, time.fromisoformat(session.wake_time))
+            automatic = wake <= reading.timestamp < wake + timedelta(days=1)
+        candidate = AssessmentReading(
             reading.timestamp, reading.systolic, reading.diastolic, reading.pulse, reading.session_id,
             session.session_date if session else None, session.period if session else None,
-            session.status if session else None,
-        ))
+            session.status if session else None, automatic,
+        )
+        if assessment.start <= candidate.assessment_day <= assessment.end:
+            result.append(candidate)
     return tuple(result)
 
 
 def validate_report_assessment(assessment, report):
     if report.options.start > assessment.start or report.options.end < assessment.end:
         raise ValueError("The report period must include the complete assessment period, including day 1.")
+    if any(not report.options.start <= reading.timestamp.date() <= report.options.end for reading in assessment.candidates):
+        raise ValueError("Extend the report period to include the calendar dates of all overnight assessment readings.")
     if report_assessment_readings(assessment, report) != assessment.candidates:
         raise ValueError("Readings or sessions changed since assessment review. Reload and review the assessment.")

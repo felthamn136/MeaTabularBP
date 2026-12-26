@@ -114,7 +114,7 @@ def prepare_database_path(home, legacy_folder):
             "readings.pre-session-lifecycle-*.sqlite3", "readings.pre-personal-details-*.sqlite3",
             "readings.pre-gp-details-*.sqlite3", "readings.pre-gp-name-*.sqlite3",
             "readings.pre-medication-*.sqlite3", "readings.pre-manual-readings-*.sqlite3",
-            "readings.pre-csv-import-*.sqlite3",
+            "readings.pre-csv-import-*.sqlite3", "readings.pre-auto-sessions-*.sqlite3",
         ):
             for backup in sorted(legacy_folder.glob(pattern)):
                 if backup.is_file():

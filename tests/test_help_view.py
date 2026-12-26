@@ -29,6 +29,7 @@ class HelpViewTests(unittest.TestCase):
         app.help_button.invoke()
         self.root.update()
         help_view = app.help_window.view
+        self.assertIn("assignments are manual are out of date", help_view.update_notice.cget("text"))
         self.assertIsNone(self.root.grab_current())
         self.assertEqual(help_view.page_status.get(), "Page 1 of 23")
         self.assertEqual(len(help_view.manifest["sections"]), 15)

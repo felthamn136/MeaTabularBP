@@ -2,8 +2,10 @@ import unittest
 import tkinter as tk
 from datetime import date
 
-from bp_app.chart_data import build_chart_data, build_trend_points, chart_range, chart_ticks, value_axis_ticks
-from bp_app.dashboard import draw_charts
+from bp_app.chart_data import (
+    build_chart_data, build_trend_points, chart_range, chart_ticks, daily_average_data, value_axis_ticks,
+)
+from bp_app.dashboard import DASHBOARD_NORMAL_PALETTE, draw_charts, draw_dashboard_chart
 from bp_app.targets import Targets
 
 
@@ -98,6 +100,16 @@ class ChartDataTests(unittest.TestCase):
         self.assertLessEqual(len(chart_ticks(data)), 7)
         self.assertEqual(chart_ticks(data)[-1][1], "Dec 2026")
 
+    def test_custom_range_can_show_older_readings(self):
+        rows = [
+            reading("2025-12-25 23:59:59", 100, 60, 50),
+            reading("2025-12-26 00:00:00", 120, 70, 60),
+            reading("2026-12-25 23:59:59", 140, 90, 80),
+            reading("2026-12-26 00:00:00", 160, 100, 90),
+        ]
+        custom = build_chart_data(rows, "Custom", (date(2025, 12, 25), date(2026, 12, 25)))
+        self.assertEqual([point.systolic for point in custom.raw], [100, 120, 140])
+
     def test_value_ticks_are_rounded_evenly_and_cover_extremes(self):
         for values in ((74, 134), (65,), (0, 250), (9223372036854775807,), ()):
             with self.subTest(values=values):
@@ -165,6 +177,106 @@ class ChartDataTests(unittest.TestCase):
 
 
 class ChartRenderingTests(unittest.TestCase):
+    def test_combined_daily_chart_averages_and_leaves_missing_days_empty(self):
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        canvas = tk.Canvas(root)
+        rows = [
+            reading("2026-12-19 09:00:00", 120, 80, 60),
+            reading("2026-12-19 10:00:00", 140, 90, 80),
+            reading("2026-12-20 09:00:00", 125, 75, 65),
+            reading("2026-12-22 09:00:00", 135, 85, 75),
+        ]
+        data = daily_average_data(build_chart_data(rows, "7 Days", today=date(2026, 12, 25)))
+        self.assertEqual([(p.systolic, p.diastolic, p.reading_count) for p in data.pressure],
+                         [(130, 85, 2), (125, 75, 1), (135, 85, 1)])
+        self.assertEqual([p.bpm for p in data.pulse], [70, 65, 75])
+        details = draw_dashboard_chart(
+            canvas, 1000, 500, data, DASHBOARD_NORMAL_PALETTE, targets=Targets(110, 140, 65, 90),
+        )
+        self.assertEqual(len(canvas.find_withtag("chart-axis")), 1)
+        self.assertEqual(len(canvas.find_withtag("pressure-pair")), 3)
+        self.assertEqual(len(canvas.find_withtag("daily-point")), 9)
+        self.assertEqual(len(canvas.find_withtag("target-band")), 2)
+        self.assertEqual(canvas.itemcget(canvas.find_withtag("chart-title")[0], "text"),
+                         "Blood pressure and pulse")
+        self.assertEqual(canvas.itemcget(canvas.find_withtag("systolic-target-band")[0], "fill"), "#dbeefa")
+        self.assertEqual(canvas.itemcget(canvas.find_withtag("diastolic-target-band")[0], "fill"), "#def3e3")
+        self.assertTrue(any("Daily average (2 readings)" in value and "130/85" in value
+                            for value in details.values()))
+        self.assertEqual(sum("No readings" in canvas.itemcget(item, "text")
+                             for item in canvas.find_withtag("x-axis-tick")), 4)
+        self.assertEqual(len(canvas.find_withtag("pulse-line")), 1)
+        self.assertTrue(canvas.itemcget(canvas.find_withtag("pulse-line")[0], "dash"))
+        self.assertTrue(all(canvas.coords(item)[0] < 500
+                            for item in canvas.find_withtag("pressure-y-axis-tick")))
+        self.assertTrue(all(canvas.coords(item)[0] > 500
+                            for item in canvas.find_withtag("pulse-y-axis-tick")))
+
+    def test_combined_raw_chart_uses_pairs_and_dashed_pulse_only(self):
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        canvas = tk.Canvas(root)
+        rows = [reading("2026-12-25 09:00:00", 120, 80, 60),
+                reading("2026-12-25 10:00:00", 140, 90, 75)]
+        data = build_chart_data(rows, "24 Hrs", today=date(2026, 12, 25))
+        details = draw_dashboard_chart(canvas, 1000, 500, data, DASHBOARD_NORMAL_PALETTE)
+        self.assertEqual(len(canvas.find_withtag("pressure-pair")), 2)
+        self.assertEqual(len(canvas.find_withtag("raw-point")), 6)
+        self.assertTrue(any("Time: 09:00:00" in value for value in details.values()))
+        self.assertTrue(all(canvas.type(item) != "line"
+                            for tag in ("systolic-series", "diastolic-series")
+                            for item in canvas.find_withtag(tag)))
+        line = canvas.find_withtag("pulse-line")[0]
+        self.assertTrue(canvas.itemcget(line, "dash"))
+        self.assertEqual(canvas.itemcget(line, "smooth"), "0")
+
+    def test_combined_chart_pulse_scale_separates_overlapping_points(self):
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        canvas = tk.Canvas(root)
+        rows = [reading("2026-12-24 09:00:00", 120, 80, 80),
+                reading("2026-12-25 09:00:00", 100, 90, 120)]
+        raw_data = build_chart_data(rows, "7 Days", today=date(2026, 12, 25))
+        for data in (raw_data, daily_average_data(raw_data)):
+            with self.subTest(daily=data.daily_averages):
+                draw_dashboard_chart(canvas, 1000, 500, data, DASHBOARD_NORMAL_PALETTE)
+                diastolic = canvas.coords(canvas.find_withtag("diastolic-series")[0])
+                pulse = canvas.coords(canvas.find_withtag("pulse-series")[0])
+                self.assertGreater(pulse[1] - diastolic[1], 8)
+                ticks = [(int(canvas.itemcget(item, "text")), canvas.coords(item)[1])
+                         for item in canvas.find_withtag("pulse-y-axis-tick")]
+                low, high = ticks[0], ticks[-1]
+                expected_y = low[1] + (80 - low[0]) * (high[1] - low[1]) / (high[0] - low[0])
+                self.assertAlmostEqual((pulse[1] + pulse[3]) / 2, expected_y)
+
+    def test_combined_chart_handles_no_targets_empty_and_narrow_layout(self):
+        root = tk.Tk()
+        root.withdraw()
+        self.addCleanup(root.destroy)
+        canvas = tk.Canvas(root)
+        data = daily_average_data(build_chart_data([], "7 Days", today=date(2026, 12, 25)))
+        self.assertEqual(draw_dashboard_chart(canvas, 1000, 500, data, DASHBOARD_NORMAL_PALETTE), {})
+        self.assertFalse(canvas.find_withtag("target-band"))
+        self.assertTrue(any(canvas.itemcget(item, "text") == "No readings in this range"
+                            for item in canvas.find_all() if canvas.type(item) == "text"))
+        draw_dashboard_chart(canvas, 300, 200, data, DASHBOARD_NORMAL_PALETTE,
+                             targets=Targets(100, 140, 60, 90))
+        axes = canvas.find_withtag("chart-axis")
+        if axes:
+            self.assertTrue(all(canvas.bbox(item)[3] < canvas.coords(axes[0])[1]
+                                for item in canvas.find_withtag("chart-legend")))
+        else:
+            self.assertTrue(canvas.find_withtag("chart-layout-warning"))
+        self.assertTrue(all(
+            0 <= canvas.bbox(item)[0] <= canvas.bbox(item)[2] <= 300
+            and 0 <= canvas.bbox(item)[1] <= canvas.bbox(item)[3] <= 200
+            for item in canvas.find_all() if canvas.bbox(item)
+        ))
+
     def test_thirty_day_markers_show_daily_averages_in_all_line_styles(self):
         root = tk.Tk()
         root.withdraw()

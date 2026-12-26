@@ -88,6 +88,8 @@ class ManualEntryTests(unittest.TestCase):
         archive_readings(self.database, [("2026-01-01 08:00:00", "130", "80", "70", "0", "1")])
         with closing(connect_database(self.database)) as connection:
             with connection:
+                connection.execute("DROP TABLE automatic_sessions")
+                connection.execute("DROP TABLE automatic_session_settings")
                 connection.execute("DROP TABLE imported_readings")
                 connection.execute("DROP TABLE manual_readings")
                 connection.execute("PRAGMA user_version = 9")

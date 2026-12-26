@@ -5,7 +5,7 @@ import uuid
 from contextlib import closing
 
 
-SCHEMA_VERSION = 11
+SCHEMA_VERSION = 12
 APPLICATION_ID = 0x4D425031
 READING_COLUMNS = (
     ("datetime", "TEXT", 1, 1),
@@ -151,6 +151,10 @@ def backup_v10_database(connection, path):
     return backup_database(connection, path, "pre-csv-import")
 
 
+def backup_v11_database(connection, path):
+    return backup_database(connection, path, "pre-auto-sessions")
+
+
 def validate_session_schema(connection, version):
     tables = {
         row[0] for row in connection.execute(
@@ -172,6 +176,8 @@ def validate_session_schema(connection, version):
         expected_tables.add("manual_readings")
     if version >= 11:
         expected_tables.add("imported_readings")
+    if version >= 12:
+        expected_tables.update(("automatic_session_settings", "automatic_sessions"))
     if tables != expected_tables:
         raise sqlite3.DatabaseError(f"Unrecognized version-{version} database schema; migration was not attempted.")
     expected = {
@@ -261,6 +267,19 @@ def validate_session_schema(connection, version):
             ("movement_recorded", "INTEGER", 1, 0),
             ("heartbeat_recorded", "INTEGER", 1, 0),
         )
+    if version >= 12:
+        expected["automatic_session_settings"] = (
+            ("id", "INTEGER", 0, 1),
+            ("enabled", "INTEGER", 1, 0),
+            ("wake_time", "TEXT", 1, 0),
+            ("bed_time", "TEXT", 1, 0),
+            ("revision", "TEXT", 1, 0),
+        )
+        expected["automatic_sessions"] = (
+            ("session_id", "INTEGER", 0, 1),
+            ("wake_time", "TEXT", 1, 0),
+            ("bed_time", "TEXT", 1, 0),
+        )
     for table, columns in expected.items():
         actual = tuple(
             (row[1], row[2].upper(), row[3], row[5])
@@ -313,6 +332,7 @@ def validate_current_database(path):
             "medication_events": {("medications", "medication_id", "medication_id", "NO ACTION", "RESTRICT")},
             "manual_readings": {("readings", "reading_id", "reading_id", "NO ACTION", "CASCADE")},
             "imported_readings": {("readings", "reading_id", "reading_id", "NO ACTION", "CASCADE")},
+            "automatic_sessions": {("sessions", "session_id", "session_id", "NO ACTION", "CASCADE")},
         }
         for table, expected in expected_foreign_keys.items():
             actual = {tuple(row[2:7]) for row in connection.execute(f"PRAGMA foreign_key_list({table})")}
@@ -603,6 +623,25 @@ def migrate_v10_to_v11(connection):
     )
 
 
+def migrate_v11_to_v12(connection):
+    connection.execute(
+        """CREATE TABLE automatic_session_settings (
+            id INTEGER PRIMARY KEY CHECK (id = 1),
+            enabled INTEGER NOT NULL CHECK (enabled IN (0, 1)),
+            wake_time TEXT NOT NULL,
+            bed_time TEXT NOT NULL,
+            revision TEXT NOT NULL CHECK (length(revision) = 32)
+        )"""
+    )
+    connection.execute(
+        """CREATE TABLE automatic_sessions (
+            session_id INTEGER PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
+            wake_time TEXT NOT NULL,
+            bed_time TEXT NOT NULL
+        )"""
+    )
+
+
 def initialize_database(path):
     database_available(path)
     path.parent.mkdir(parents=True, exist_ok=True)
@@ -631,7 +670,7 @@ def initialize_database(path):
                 if application_id != APPLICATION_ID:
                     raise sqlite3.DatabaseError("Unrecognized database application ID.")
                 return
-            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10):
+            if version not in (0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11):
                 raise sqlite3.DatabaseError(f"Unsupported database schema version {version}.")
             if (version == 0 and application_id != 0) or (version != 0 and application_id != APPLICATION_ID):
                 raise sqlite3.DatabaseError("Unrecognized database application ID.")
@@ -693,8 +732,10 @@ def initialize_database(path):
                         backup_v8_database(source, path)
                     elif version == 9:
                         backup_v9_database(source, path)
-                    else:
+                    elif version == 10:
                         backup_v10_database(source, path)
+                    else:
+                        backup_v11_database(source, path)
             if version < 2:
                 migrate_v1_to_v2(connection)
             if version < 3:
@@ -713,5 +754,7 @@ def initialize_database(path):
                 migrate_v8_to_v9(connection)
             if version < 10:
                 migrate_v9_to_v10(connection)
-            migrate_v10_to_v11(connection)
+            if version < 11:
+                migrate_v10_to_v11(connection)
+            migrate_v11_to_v12(connection)
             connection.execute(f"PRAGMA user_version = {SCHEMA_VERSION}")

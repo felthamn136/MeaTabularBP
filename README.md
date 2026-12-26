@@ -12,11 +12,13 @@ planned but untested.
   Existing readings are never overwritten; conflicting timestamps are reported.
 - Review measurement history, notes, charts and descriptive statistics, with
   optional accessibility and dark-mode settings.
-- Assign readings to morning or evening sessions and review session summaries
-  or a home monitoring assessment.
+- Assign readings to morning or evening sessions, optionally group new Bluetooth
+  readings using wake-based tracking days, and review sessions or a home
+  monitoring assessment.
 - Save personal ranges, patient and GP details, and a patient-reported
   medication register.
-- Preview and save GP reports and browse the user guide offline.
+- Preview and save GP reports with daily-average charts and browse the user
+  guide offline.
 
 Device indicators and assessments are not diagnoses, and medication records
 are patient-reported. Check readings and reports and consult a clinician when

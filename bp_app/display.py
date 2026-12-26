@@ -15,7 +15,7 @@ import tkinter as tk
 from tkinter import filedialog, font, messagebox, ttk
 from typing import Optional, Tuple
 
-from .dashboard import Dashboard
+from .dashboard import DEFAULT_LINE_STYLE, Dashboard, WrappingFrame
 from .appearance import Appearance, apply_current_appearance, load_dark_mode, save_dark_mode
 from .branding import create_brand_label
 from .csv_import_view import CSVImportDialog
@@ -37,14 +37,14 @@ from .session_view import MeasurementSessions
 from .sessions import list_session_readings
 from .settings import Settings
 from .statistics_view import MeasurementStatistics
-from .storage import load_archive, reading_source
+from .storage import count_unassigned_device_readings, load_archive, reading_source
 from .sync_log import append_sync_error, sync_log_path
 from .targets import load_targets
 
 
 PERIOD_DAYS = {"1 day": 1, "7 Days": 7, "30 Days": 30}
 PERIOD_OPTIONS = (*PERIOD_DAYS, "Custom", "All Readings")
-DASHBOARD_PERIOD_OPTIONS = ("24 Hrs", *PERIOD_OPTIONS[1:])
+DASHBOARD_PERIOD_OPTIONS = ("24 Hrs", "7 Days", "30 Days", "Custom")
 SORT_OPTIONS = ("Newest first", "Oldest first")
 TRANSFER_PROGRESS = object()
 
@@ -376,11 +376,13 @@ class ReadingDisplay:
         root.geometry("1280x720")
         root.protocol("WM_DELETE_WINDOW", self.close)
 
-        toolbar = ttk.Frame(root)
+        toolbar = ttk.Frame(root, style="Dashboard.TFrame")
         toolbar.pack(fill="x", padx=10, pady=(8, 0))
-        self.help_button = ttk.Button(toolbar, text="Help", command=self.open_help)
+        self.brand_title = ttk.Label(toolbar, text="Mea Tabula", style="DashboardBrand.TLabel")
+        self.brand_title.pack(side="left")
+        self.help_button = ttk.Button(toolbar, text="Help", command=self.open_help, style="Dashboard.TButton")
         self.help_button.pack(side="right")
-        self.tabs = ttk.Notebook(root)
+        self.tabs = ttk.Notebook(root, style="App.TNotebook")
         self.tabs.pack(fill="both", expand=True, padx=10, pady=(4, 0))
         self.dashboard = Dashboard(
             self.tabs, DASHBOARD_PERIOD_OPTIONS, self.calendar_icons, self.open_calendar,
@@ -391,7 +393,7 @@ class ReadingDisplay:
             self.open_csv_import, self.open_assessment, self.open_monitoring_protocol,
         )
         self.tabs.add(self.dashboard, text="Dashboard")
-        history = ttk.Frame(self.tabs, padding=8)
+        history = ttk.Frame(self.tabs, padding=8, style="Dashboard.TFrame")
         self.tabs.add(history, text="Measurement History")
         self.measurement_sessions = MeasurementSessions(
             self.tabs, self.database, self.open_calendar, parse_custom_date, self.calendar_icons,
@@ -417,54 +419,91 @@ class ReadingDisplay:
         self.active_tab = str(self.dashboard)
         self.tabs.bind("<<NotebookTabChanged>>", self.change_tab)
 
-        history_header = ttk.Frame(history)
-        history_header.pack(fill="x", pady=(0, 4))
-        self.history_brand_label = create_brand_label(history_header, self.dashboard.brand_image)
-        if self.history_brand_label is not None:
-            self.history_brand_label.pack(side="right", anchor="ne", padx=(8, 0))
-        filters = ttk.LabelFrame(history_header, text="Measurement date range", padding=8)
-        filters.pack(side="left", fill="both", expand=True)
+        filters = ttk.Frame(history, padding=(8, 6), style="DashboardCard.TFrame", relief="solid", borderwidth=1)
+        filters.pack(fill="x", pady=(0, 4))
+        filter_row = WrappingFrame(filters, style="DashboardCard.TFrame")
+        filter_row.pack(fill="x")
+        period_group = ttk.Frame(filter_row, style="DashboardCard.TFrame")
+        ttk.Label(period_group, text="Period", style="DashboardMuted.TLabel").pack(side="left", padx=(0, 5))
         self.range_dropdown = ttk.Combobox(
-            filters, values=PERIOD_OPTIONS, width=20, state="readonly"
+            period_group, values=PERIOD_OPTIONS, width=16, state="readonly"
         )
         self.range_dropdown.set(self.selected_range)
         self.range_dropdown.bind("<<ComboboxSelected>>", self.change_range)
-        self.range_dropdown.grid(row=0, column=0, sticky="w")
-        ttk.Label(filters, text="Sort:").grid(row=0, column=1, padx=(16, 5))
-        self.sort_dropdown = ttk.Combobox(filters, values=SORT_OPTIONS, width=15, state="readonly")
+        self.range_dropdown.pack(side="left")
+        filter_row.add(period_group)
+        sort_group = ttk.Frame(filter_row, style="DashboardCard.TFrame")
+        ttk.Label(sort_group, text="Sort", style="DashboardMuted.TLabel").pack(side="left", padx=(0, 5))
+        self.sort_dropdown = ttk.Combobox(sort_group, values=SORT_OPTIONS, width=15, state="readonly")
         self.sort_dropdown.set(self.selected_sort)
         self.sort_dropdown.bind("<<ComboboxSelected>>", self.change_sort)
-        self.sort_dropdown.grid(row=0, column=2, sticky="w")
-        ttk.Label(filters, textvariable=self.active_range_text).grid(
-            row=0, column=3, columnspan=6, padx=16, sticky="w"
-        )
-        date_controls = ttk.Frame(filters)
-        date_controls.grid(row=1, column=0, columnspan=9, sticky="w", pady=(8, 0))
-        ttk.Label(date_controls, text="From (DD/MM/YYYY):").grid(row=0, column=0, padx=(0, 8))
-        self.from_entry = ttk.Entry(date_controls, textvariable=self.from_date, width=12, state="disabled")
-        self.from_entry.grid(row=0, column=1, padx=(0, 8))
+        self.sort_dropdown.pack(side="left")
+        filter_row.add(sort_group)
+        filter_row.add(ttk.Label(filter_row, textvariable=self.active_range_text, style="DashboardCard.TLabel"))
+        self.active_range_text.trace_add("write", lambda *_args: filter_row.schedule_layout())
+        self.history_custom_dates = WrappingFrame(filters, style="DashboardCard.TFrame")
+        from_group = ttk.Frame(self.history_custom_dates, style="DashboardCard.TFrame")
+        ttk.Label(from_group, text="From (DD/MM/YYYY):", style="DashboardMuted.TLabel").pack(side="left", padx=(0, 5))
+        self.from_entry = ttk.Entry(from_group, textvariable=self.from_date, width=12, state="disabled")
+        self.from_entry.pack(side="left", padx=(0, 5))
         self.from_calendar_button = ttk.Button(
-            date_controls, text="Choose From date", image=(self.calendar_icons[0], "disabled", self.calendar_icons[1]),
+            from_group, text="Choose From date", image=(self.calendar_icons[0], "disabled", self.calendar_icons[1]),
             compound="image", width=3, state="disabled", command=lambda: self.open_calendar(self.from_date),
         )
-        self.from_calendar_button.grid(row=0, column=2, padx=(0, 8))
-        ttk.Label(date_controls, text="To (DD/MM/YYYY):").grid(row=0, column=3, padx=(0, 8))
-        self.to_entry = ttk.Entry(date_controls, textvariable=self.to_date, width=12, state="disabled")
-        self.to_entry.grid(row=0, column=4, padx=(0, 8))
+        self.from_calendar_button.pack(side="left")
+        self.history_custom_dates.add(from_group)
+        to_group = ttk.Frame(self.history_custom_dates, style="DashboardCard.TFrame")
+        ttk.Label(to_group, text="To (DD/MM/YYYY):", style="DashboardMuted.TLabel").pack(side="left", padx=(0, 5))
+        self.to_entry = ttk.Entry(to_group, textvariable=self.to_date, width=12, state="disabled")
+        self.to_entry.pack(side="left", padx=(0, 5))
         self.to_calendar_button = ttk.Button(
-            date_controls, text="Choose To date", image=(self.calendar_icons[0], "disabled", self.calendar_icons[1]),
+            to_group, text="Choose To date", image=(self.calendar_icons[0], "disabled", self.calendar_icons[1]),
             compound="image", width=3, state="disabled", command=lambda: self.open_calendar(self.to_date),
         )
-        self.to_calendar_button.grid(row=0, column=5, padx=(0, 8))
-        self.apply_button = ttk.Button(date_controls, text="Apply", state="disabled", command=self.apply_custom_range)
-        self.apply_button.grid(row=0, column=6)
+        self.to_calendar_button.pack(side="left")
+        self.history_custom_dates.add(to_group)
+        self.apply_button = ttk.Button(
+            self.history_custom_dates, text="Apply", state="disabled", command=self.apply_custom_range,
+            style="Dashboard.TButton",
+        )
+        self.history_custom_dates.add(self.apply_button)
 
-        table_frame = ttk.Frame(history)
-        table_frame.pack(fill="both", expand=True, pady=(10, 0))
+        notes = ttk.Frame(history, padding=(8, 6), style="DashboardCard.TFrame", relief="solid", borderwidth=1)
+        notes.pack(side="bottom", fill="x", pady=(6, 0))
+        ttk.Label(notes, text="OPTIONAL MEASUREMENT NOTE", style="DashboardMuted.TLabel").pack(anchor="w")
+        self.note_entry = tk.Text(notes, height=3, state="disabled")
+        self.note_entry.pack(fill="x", pady=5)
+        self.note_entry.bind("<<Modified>>", self.note_modified)
+        note_buttons = ttk.Frame(notes, style="DashboardCard.TFrame")
+        note_buttons.pack(anchor="w")
+        self.note_save_button = ttk.Button(note_buttons, text="Save Note", state="disabled", command=self.save_current_note,
+                                           style="DashboardPrimary.TButton")
+        self.note_save_button.pack(side="left", padx=(0, 8))
+        self.note_cancel_button = ttk.Button(
+            note_buttons, text="Cancel Changes", state="disabled", command=self.cancel_note_changes,
+            style="Dashboard.TButton",
+        )
+        self.note_cancel_button.pack(side="left", padx=(0, 8))
+        self.note_delete_button = ttk.Button(
+            note_buttons, text="Delete Note", state="disabled", command=self.delete_current_note,
+            style="Dashboard.TButton",
+        )
+        self.note_delete_button.pack(side="left")
+
+        details = ttk.Frame(history, padding=(8, 6), style="DashboardCard.TFrame", relief="solid", borderwidth=1)
+        details.pack(side="bottom", fill="x", pady=(6, 0))
+        ttk.Label(details, text="SELECTED MEASUREMENT (READ-ONLY)", style="DashboardMuted.TLabel").pack(anchor="w")
+        details_label = ttk.Label(details, textvariable=self.selected_details, style="DashboardCard.TLabel", justify="left")
+        details_label.pack(fill="x")
+        details.bind("<Configure>", lambda event: details_label.configure(wraplength=max(1, event.width - 18)))
+
+        table_frame = ttk.Frame(history, padding=(8, 6), style="DashboardCard.TFrame", relief="solid", borderwidth=1)
+        table_frame.pack(fill="both", expand=True, pady=(2, 0))
+        ttk.Label(table_frame, text="MEASUREMENTS", style="DashboardMuted.TLabel").pack(anchor="w")
         display_columns = (*FIELDS[:4], "movement_status", "heartbeat_status")
         self.table = ttk.Treeview(
             table_frame, columns=(*FIELDS, "movement_status", "heartbeat_status"),
-            displaycolumns=display_columns, show="headings", selectmode="browse",
+            displaycolumns=display_columns, show="headings", selectmode="browse", style="History.Treeview",
         )
         headings = ("Date and time", "Systolic (mmHg)", "Diastolic (mmHg)", "Pulse (bpm)", "Movement", "Heartbeat")
         for field, heading, width in zip(display_columns, headings, (180, 130, 130, 105, 180, 220)):
@@ -474,36 +513,9 @@ class ReadingDisplay:
         scroll = ttk.Scrollbar(table_frame, orient="vertical", command=self.table.yview)
         horizontal_scroll = ttk.Scrollbar(table_frame, orient="horizontal", command=self.table.xview)
         self.table.configure(yscrollcommand=scroll.set, xscrollcommand=horizontal_scroll.set)
-        horizontal_scroll.pack(side="bottom", fill="x")
+        horizontal_scroll.pack(side="bottom", fill="x", pady=(2, 0))
         self.table.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
-
-        ttk.Label(history, text="Select a row to view its details; use the scrollbar to browse.").pack(
-            anchor="w", pady=5
-        )
-
-        details = ttk.LabelFrame(history, text="Selected measurement (read-only)", padding=8)
-        details.pack(fill="x", pady=(0, 12))
-        ttk.Label(details, textvariable=self.selected_details, wraplength=1100).pack(anchor="w")
-
-        notes = ttk.LabelFrame(history, text="Optional measurement note", padding=8)
-        notes.pack(fill="x")
-        ttk.Label(notes, text="Select a measurement to add or edit its note.").pack(anchor="w")
-        self.note_entry = tk.Text(notes, height=4, state="disabled")
-        self.note_entry.pack(fill="x", pady=5)
-        self.note_entry.bind("<<Modified>>", self.note_modified)
-        note_buttons = ttk.Frame(notes)
-        note_buttons.pack(anchor="w")
-        self.note_save_button = ttk.Button(note_buttons, text="Save Note", state="disabled", command=self.save_current_note)
-        self.note_save_button.pack(side="left", padx=(0, 8))
-        self.note_cancel_button = ttk.Button(
-            note_buttons, text="Cancel Changes", state="disabled", command=self.cancel_note_changes
-        )
-        self.note_cancel_button.pack(side="left", padx=(0, 8))
-        self.note_delete_button = ttk.Button(
-            note_buttons, text="Delete Note", state="disabled", command=self.delete_current_note
-        )
-        self.note_delete_button.pack(side="left")
 
         transfer_header = ttk.Frame(transfer)
         transfer_header.pack(fill="x")
@@ -648,12 +660,18 @@ class ReadingDisplay:
             self.from_entry, self.to_entry, self.from_calendar_button, self.to_calendar_button, self.apply_button
         ):
             control.configure(state=state)
+        if enabled:
+            if not self.history_custom_dates.winfo_manager():
+                self.history_custom_dates.pack(fill="x", pady=(6, 0))
+            self.history_custom_dates.schedule_layout()
+        else:
+            self.history_custom_dates.pack_forget()
 
     def open_report(self, assessment=None, parent=None):
         parent = self.root if parent is None else parent
         self.report_dialog = ReportDialog(
             parent, self.database, parse_custom_date, center_window, self.calendar_icons,
-            self.dashboard.palette_name, self.dashboard.line_style_name, self.dashboard.active_display_mode,
+            self.dashboard.palette_name, DEFAULT_LINE_STYLE, self.dashboard.active_display_mode,
             assessment,
         )
         if parent is not self.root:
@@ -1232,6 +1250,20 @@ class ReadingDisplay:
                 details.append("Measurement statistics could not be refreshed.")
         if conflicts:
             details.append(f"{conflicts} conflicting timestamp(s) were skipped; stored readings were not changed.")
+        assignment_error = None
+        if added:
+            try:
+                unassigned = count_unassigned_device_readings(self.database)
+            except (OSError, sqlite3.Error) as exc:
+                assignment_error = exc
+                details.append("Could not check unassigned device readings.")
+            else:
+                if unassigned:
+                    details.append(
+                        f"{unassigned} device reading(s) remain unassigned in total; review Measurement Sessions."
+                    )
+                else:
+                    details.append("Review automatic labels in Measurement Sessions.")
         flagged = sum(bool(measurement_warnings(*row[1:4])) for row in rows)
         value_warning = (
             f"{flagged} saved measurement(s) have zero, negative, non-integer or inconsistent values. "
@@ -1251,6 +1283,12 @@ class ReadingDisplay:
             messagebox.showerror(
                 "Could not save device",
                 f"The readings were saved, but the monitor selection was not saved: {device_save_error}",
+                parent=self.sync_dialog or self.root,
+            )
+        if assignment_error is not None:
+            messagebox.showerror(
+                "Could not check session assignments",
+                f"The readings were saved, but unassigned device readings could not be checked: {assignment_error}",
                 parent=self.sync_dialog or self.root,
             )
         if history_error is not None:

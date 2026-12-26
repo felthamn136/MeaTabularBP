@@ -188,7 +188,7 @@ def build_report_pdf(data: ReportData, destination):
         ))
     story.extend([
         section("Morning and evening measurement sessions"),
-        text("Sessions are explicitly assigned by the patient. Averages use only assigned measurements dated within the reporting period; sessions may be incomplete. A session dated outside the period is included if an assigned measurement falls within it."),
+        text("Sessions may be assigned automatically or by the patient. Averages use only assigned measurements dated within the reporting period; sessions may be incomplete. A session dated outside the period is included if an assigned measurement falls within it."),
         Spacer(1, 4),
     ])
     session_rows = []
@@ -212,14 +212,24 @@ def build_report_pdf(data: ReportData, destination):
         f"Chart display: {data.options.chart_display} | Line style: {data.options.line_style} | "
         f"Accessibility: {data.options.palette}"
     )
-    def chart_page(title, pulse=False):
-        items = [section(title), text(chart_context), text(chart_description)]
-        if data.options.chart_period == "30 Days":
+    def chart_page(title, pulse=False, daily_averages=False):
+        description = (
+            f"Chart display: {data.options.chart_display} | Daily averages | "
+            f"Accessibility: {data.options.palette}"
+            if daily_averages else chart_description
+        )
+        items = [section(title), text(chart_context), text(description)]
+        if daily_averages:
+            items.append(text(
+                "Calendar-day means of chart-filtered readings, plotted at noon. Day 1 is included; "
+                "these are not session or assessment averages."
+            ))
+        elif data.options.chart_period == "30 Days":
             description = "Points show daily averages."
             if data.options.line_style != "Straight Lines (Raw)":
                 description += " Smoothed lines use three-day, reading-weighted moving averages."
             items.append(text(description))
-        items.append(ReadingChart(data, pulse=pulse))
+        items.append(ReadingChart(data, pulse=pulse, daily_averages=daily_averages))
         available_height = landscape(A4)[1] - 88
         height = sum(
             item.wrap(landscape(A4)[0] - 108, available_height)[1] + item.getSpaceBefore() + item.getSpaceAfter()
@@ -233,6 +243,8 @@ def build_report_pdf(data: ReportData, destination):
         NextPageTemplate("landscape"), PageBreak(),
         *chart_page("Blood pressure"), PageBreak(),
         *chart_page("Pulse", pulse=True),
+        PageBreak(), *chart_page("Blood pressure - daily averages", daily_averages=True),
+        PageBreak(), *chart_page("Pulse - daily averages", pulse=True, daily_averages=True),
         NextPageTemplate("portrait"), PageBreak(),
     ])
     if data.options.assessment is not None:

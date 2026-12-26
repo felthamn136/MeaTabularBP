@@ -2,8 +2,9 @@
 
 import calendar
 import math
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, time, timedelta
+from itertools import groupby
 
 
 @dataclass(frozen=True)
@@ -127,6 +128,17 @@ def build_chart_data(rows, period, custom_range=None, today=None):
         start, end, scale, tuple(pressure), tuple(pulse), len(rows), len(raw),
         tuple(sorted(raw, key=lambda reading: reading.timestamp)),
         period == "30 Days",
+    )
+
+
+def daily_average_data(data):
+    points = [
+        average_points(datetime.combine(day, time(12)), tuple(readings))
+        for day, readings in groupby(data.raw, key=lambda reading: reading.timestamp.date())
+    ]
+    return replace(
+        data, scale="day", pressure=tuple(point[0] for point in points),
+        pulse=tuple(point[1] for point in points), daily_averages=True,
     )
 
 

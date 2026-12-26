@@ -28,68 +28,53 @@ see its raw movement and irregular-heartbeat flags.
 Use the measurement range to show all readings, today, or the last 7 or 30
 calendar days including today. These ranges use the computer's local date and
 exclude readings dated after today; **All Readings** also shows future-dated
-readings. Choose **Custom**, enter both dates in `DD/MM/YYYY` format or select
-them using the calendar icons,
+readings. Choose **Custom** to show the date fields, enter both dates in
+`DD/MM/YYYY` format or select them using the calendar icons,
 then select **Apply**. Both dates are inclusive, and custom ranges can include
 future-dated readings. The active range stays unchanged until you apply a
 valid selection. Use the scrollbars to browse the readings.
 
-The **Dashboard** defaults to today's individual measurements, Normal Vision,
-Straight Lines (Raw), and personal ranges shown when saved. If ranges are not
-saved, their toggle is disabled until they are available. Select **Chart line
-style** to choose:
+The **Dashboard** defaults to the last seven calendar days, daily averages,
+Normal Vision, and personal ranges shown when saved. The
+combined chart pairs systolic and diastolic markers on the left-hand mmHg axis;
+the dashed pulse line uses the right-hand bpm axis. The two shaded bands show
+the saved systolic and diastolic ranges, not pulse ranges. If ranges are not
+saved, their toggle is disabled until they are available.
 
-- **Straight Lines (Raw)** (default): individual readings connected by straight lines.
-- **Smoothed Trend Line**: moving averages only; individual spikes may be hidden.
-- **Hybrid (Raw Dots + Smooth Line)**: individual reading dots and a moving
-  average line.
-
-For the **30 Days** preset, each dot represents one day's average blood pressure
-and pulse, with no dot for days without readings. Straight lines connect those
-daily averages. Both smoothed styles show the daily-average dots alongside a
-three-day moving-average line. Hovering over a dot shows the date and number of
-readings included.
+With **Daily averages** selected, each day's point averages all included
+readings equally. Days without readings have no point, and the lines do not
+bridge those gaps. Hover over a marker to see the date, number of readings and
+average values. Clear **Daily averages** to show individual readings; the
+**30 Days** preset still uses daily-average dots as before.
 
 Use **Chart display** to choose all individual measurements, readings assigned
 to morning sessions, or readings assigned to evening sessions. Session modes
 use explicit database assignments, not the measurement's time of day; they
 exclude unassigned readings. The date range applies to measurement timestamps,
-not the session date. Outside the 30 Days preset, raw styles show individual
-assigned readings; trend styles aggregate selected readings by time bucket, not
-separately by session.
+not the session date. With **Daily averages** cleared, outside the 30 Days
+preset the chart shows individual assigned readings.
 Use Measurement Sessions to assign or reassign readings to those sessions.
-
-Each trend point averages the readings in its bucket and the immediately
-preceding and following buckets. Every reading has equal weight, and an empty
-bucket is not skipped to find a more distant neighbour. A window containing one
-reading shows that reading. One day uses hourly buckets, while seven and 30 days
-use calendar days. All Readings uses monthly buckets for the current and
-preceding 11 calendar months through today. Custom ranges use hourly buckets
-for one day, daily for 2-7 days, weekly for 8-30 days, and monthly for longer
-ranges. The custom range includes both selected dates. The dashboard reloads
-saved data when opened.
+For longer periods, select **Custom** and apply a date range; both dates
+are included.
+The dashboard reloads saved data when opened.
 
 The Dashboard's **24 Hrs** period covers the current calendar day, not a
-rolling 24-hour window. Both graphs show hourly labels from 00:00 to 24:00,
-weekday AM/PM labels for seven days, and Day 1 through Day 30 for a 30-day
-range, with Day 1 as the oldest date. AM/PM labels refer to clock time and do
-not imply session assignment. Other ranges use calendar dates or month and year
-labels. Labels are reduced when needed to fit the chart. Vertical axes show
-their units, use rounded intervals and
-expand for all displayed readings and, on the blood-pressure chart, visible
-personal ranges. Axis labels do not change the trend aggregation described above.
+rolling 24-hour window. The horizontal axis shows times, calendar dates or
+months as appropriate, with labels reduced when needed to fit. For daily
+averages over up to seven days, labels also identify empty days and reading
+counts when space permits. The two vertical axes use rounded intervals and
+expand for all displayed readings and, for blood pressure, visible personal
+ranges.
 
-Outside the 30 Days preset, hover over a raw dot for its date, time and reading.
-In trend-only mode, hover over a trend point for the date span, count and
-average of the readings in its window. Blood pressure and hover Bpm are rounded to the nearest whole number,
-with halves rounded away from zero; plotted Bpm averages retain their fractional
-values. Trend curves pass through their average points and stay between adjacent
-points. The curves are interpolation, not additional measurements, and may
+With daily averages cleared, outside the 30 Days preset hover over a raw dot for
+its date, time and reading. Blood pressure and hover Bpm are rounded to the
+nearest whole number, with halves rounded away from zero; plotted Bpm averages
+retain their fractional values. In individual-reading mode the pulse line may
 bridge gaps without readings.
 
 Use **Accessibility** to choose Normal Vision, Protanopia, Deuteranopia or
 Tritanopia chart colours. The colour-blind options also distinguish diastolic
-readings with dashed lines and square markers. Each uses three colours from
+readings with square markers. Each uses three colours from
 [LabCanvas's three-group palette guidance](https://www.labcanvas.com/tools/palettes/for/3-groups):
 Protanopia uses its Okabe-Ito recommendation for thin lines on white,
 Deuteranopia uses Paul Tol bright, and Tritanopia uses the first three
@@ -199,8 +184,10 @@ readings belonging to that period. Confirmed day-one readings remain visible
 but are excluded from this assessment's average; unselected readings are not
 used. The screen identifies reading dispositions and flags absent confirmed
 days or sessions, unassigned or date-mismatched sessions, and consecutive
-readings less than one minute apart in an assigned session. Session labels and
-timestamps are patient-provided. The app cannot verify seated position, waking
+readings less than one minute apart in an assigned session. Automatic sessions
+use their wake-based tracking day, including after-midnight readings; other
+readings use their calendar date. Session labels may be automatic or
+patient-selected. The app cannot verify seated position, waking
 hours, device accuracy or device flags for this assessment. The result is not a
 diagnosis or a claim of NICE compliance; review it with a clinician.
 
@@ -208,18 +195,28 @@ The assessment is held in memory and does not alter readings or assignments.
 Open the GP report from the assessment screen to optionally include the
 reviewed average, reading list and warnings separately from ordinary statistics.
 The list includes all loaded readings, including those not selected. The report
-period must contain the entire assessment period, including day 1.
+period must contain the entire assessment period, including day 1, and the
+calendar dates of all loaded overnight assessment readings. Extend the report
+period by a day if an overnight reading falls after the assessment end date.
 If readings or sessions change before preview, reload and review the assessment.
 Closing the assessment discards its selection; a saved PDF remains a snapshot.
 Save valid personal blood-pressure ranges in Settings before generating a
 report: both ranges always appear on its blood-pressure chart. Reports cover at
 most one year; select 24 Hrs (today), 7 days, 30 days, 12 months or an
-inclusive custom period. Blood pressure and pulse each have a separate landscape
-page, while the other pages remain portrait. Charts use the Dashboard's selected
-display, line style and accessibility palette and match its period-dependent
-scaling. The 30-day preset shows daily averages; a custom period uses custom
-scaling. The chart display filter does not change the report summary or
-detailed history.
+inclusive custom period. Four landscape pages show blood pressure and pulse:
+the existing charts and two additional daily-average charts. Other pages remain
+portrait. The existing charts use the Dashboard's selected display and
+accessibility palette, with straight lines and period-dependent scaling. The
+30-day preset already shows daily averages; a custom period uses custom scaling.
+
+The additional charts use the same display filter and palette but connect
+daily averages with straight lines. Each point averages all included readings
+from one measurement calendar date, with each reading weighted equally. Points
+are positioned at noon to identify the day, not the measurement time. These
+are not session averages or assessment averages: day 1 remains included, and
+tracking-day boundaries do not change the calendar date used here. Days without
+readings have no point. The chart display filter does not change the report
+summary or detailed history.
 
 When observations are included, detailed history uses the arm icon for a
 movement flag of 1 and the heart icon for an irregular-heartbeat flag of 1;
@@ -248,9 +245,9 @@ are shown beside the checkbox; they do not affect the Bpm chart. The displayed
 limits are the current saved ranges applied to the
 entire selected date range, not a record of earlier ranges. The checkbox is
 unavailable until ranges are saved, and the dashboard reloads them when
-opened. A smoothed trend can conceal individual readings outside the ranges.
-To see individual readings, choose raw or hybrid mode with a period other than
-30 Days, or consult Measurement History.
+opened. A daily average can conceal individual readings outside the ranges.
+To see individual readings, clear **Daily averages** and choose a period other
+than 30 Days, or consult Measurement History.
 
 Select a measurement to add or edit its optional note, then choose **Save Note**.
 **Cancel Changes** reloads the saved note; **Delete Note** asks for confirmation.
@@ -448,10 +445,35 @@ flags. These indicators report device flags, not a medical diagnosis.
 
 ## Session database
 
-The database supports morning and evening sessions, with zero or more
-explicitly assigned readings. More than one session may be recorded on the
-same day. Existing and newly imported readings remain unassigned until
+The database supports morning and evening sessions, with zero or more assigned
+readings. More than one session may be recorded on the same day. Manual and CSV
+readings and previously saved unassigned readings remain unassigned until
 selected; a reading can belong to at most one session.
+
+In Settings, enter usual wake and bed times in 24-hour HH:MM format and enable
+**Automatically assign new Bluetooth readings**. This is off until configured.
+The monitor's clock must be correct. Newly saved Bluetooth readings up to
+30 minutes apart form a burst, bounded by the tracking day beginning at wake
+time. A burst is morning if its first reading is less than six hours after
+wake, otherwise evening. Sessions use the schedule saved when created; changing
+settings does not reclassify them. A completed session is never changed by a
+sync. Automatic grouping extends only automatically created sessions; existing
+manual sessions are not changed. Readings that cannot be safely matched, including ambiguous matches and
+readings before an existing burst, remain unassigned for review. In Measurement
+Sessions, use **Select Unassigned** to review them and assign them manually.
+Previously saved readings are not automatically reassigned. Newly transferred
+historical readings use the settings in effect at transfer time; review their
+assignments if your schedule has changed. Monitor timestamps have no timezone,
+so clock changes and repeated local times may require manual review.
+
+Select an automatic session to see timing guidance based on its first reading:
+30 minutes to two hours after wake for morning, or two hours before bedtime
+through bedtime and at least six hours after the latest preceding morning
+session for evening. When no morning session is available, spacing is unknown.
+These user-defined windows are convenience guidance, not a diagnosis or
+clinical recommendation. Review labels and consult a clinician when needed.
+Turning the feature off prevents further automatic assignment but does not
+undo previous assignments.
 
 The **Measurement Sessions** tab starts sessions for a selected date and
 period. Select a session and measurements to assign them; reassignment
@@ -478,8 +500,9 @@ an older database, the application saves a verified backup alongside it:
 `readings.pre-targets-<id>.sqlite3` when adding personal ranges, or
 `readings.pre-session-lifecycle-<id>.sqlite3` when adding session status, or
 `readings.pre-manual-readings-<id>.sqlite3` when adding manual-entry provenance
-to a version-9 database, or `readings.pre-csv-import-<id>.sqlite3` when
-adding CSV import provenance to a version-10 database.
+to a version-9 database, `readings.pre-csv-import-<id>.sqlite3` when
+adding CSV import provenance to a version-10 database, or
+`readings.pre-auto-sessions-<id>.sqlite3` when upgrading version 11.
 Both the
 database and backups contain health data. Unknown or newer database versions
 are rejected, so older application builds cannot open an upgraded database.

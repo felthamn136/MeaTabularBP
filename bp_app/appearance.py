@@ -67,7 +67,40 @@ class Appearance:
         sample.destroy()
         if DARK_THEME not in self.style.theme_names():
             self.style.theme_create(DARK_THEME, parent="clam")
+        self.configure_dashboard_styles(False)
         root.bind_all("<Map>", self.on_map, add="+")
+
+    def configure_dashboard_styles(self, dark):
+        background = DARK_BACKGROUND if dark else "#f3f6fa"
+        surface = DARK_SURFACE if dark else "#ffffff"
+        foreground = DARK_TEXT if dark else "#203550"
+        muted = DARK_DISABLED if dark else "#60748b"
+        style = self.style
+        style.configure("Dashboard.TFrame", background=background)
+        style.configure("DashboardCard.TFrame", background=surface)
+        style.configure("DashboardCard.TLabel", background=surface, foreground=foreground)
+        style.configure("DashboardMuted.TLabel", background=surface, foreground=muted)
+        style.configure("DashboardCard.TCheckbutton", background=surface, foreground=foreground)
+        style.map("DashboardCard.TCheckbutton", background=[("active", surface)],
+                  foreground=[("disabled", DARK_DISABLED if dark else "#707880")])
+        style.configure("Dashboard.TButton", padding=(7, 3))
+        style.configure("DashboardPrimary.TButton", padding=(7, 3),
+                        background="#365f8a" if dark else "#eaf2fc",
+                        foreground=DARK_TEXT if dark else "#164d8c")
+        style.configure("DashboardBrand.TLabel", background=background, foreground=DARK_TEXT if dark else "#17365b",
+                        font=("TkDefaultFont", 12, "bold"))
+        style.configure("History.Treeview", background=surface, fieldbackground=surface, foreground=foreground,
+                        rowheight=27)
+        style.map("History.Treeview", background=[("selected", DARK_SELECT if dark else "#dceafa")],
+                  foreground=[("selected", DARK_TEXT if dark else "#17365b")])
+        style.configure("History.Treeview.Heading", background=DARK_SURFACE if dark else "#eaf2fc",
+                        foreground=foreground)
+        style.configure("App.TNotebook", background=background, borderwidth=0)
+        style.configure("App.TNotebook.Tab", padding=(9, 5), foreground=foreground,
+                        background=DARK_SURFACE if dark else background)
+        style.map("App.TNotebook.Tab",
+                  background=[("selected", "#4b5059" if dark else "#ffffff")],
+                  foreground=[("selected", DARK_TEXT if dark else "#1457a1")])
 
     def configure_dark_theme(self):
         style = self.style
@@ -110,6 +143,7 @@ class Appearance:
             self.configure_dark_theme()
         else:
             self.style.configure("TLabelframe.Label", font=self.heading_font)
+        self.configure_dashboard_styles(dark)
         self.dark = dark
         for option, value in self.listbox_colors().items():
             resource = {"selectbackground": "selectBackground", "selectforeground": "selectForeground"}.get(

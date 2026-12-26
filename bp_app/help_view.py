@@ -60,6 +60,16 @@ class HelpView(ttk.Frame):
         self.search_text = tk.StringVar(master=self)
         self.large = tk.BooleanVar(master=self, value=False)
 
+        self.update_notice = ttk.Label(
+            self, wraplength=740, justify="left",
+            text="Guide update: Bluetooth session assignment can now be enabled in Settings. "
+                 "Automatic sessions use wake-based tracking days in assessments; other readings use calendar dates. "
+                 "The guide's statements that all session assignments are manual are out of date. "
+                 "GP reports now also include daily-average charts. The Dashboard now combines blood pressure "
+                 "and pulse and defaults to seven-day daily averages; clear Daily averages for individual readings. "
+                 "The Dashboard no longer has line-style options.",
+        )
+        self.update_notice.pack(anchor="w", pady=(0, 6))
         header = ttk.Frame(self)
         header.pack(fill="x", pady=(0, 6))
         ttk.Label(header, text="Section:").pack(side="left", padx=(0, 5))

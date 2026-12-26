@@ -4,10 +4,11 @@ import sqlite3
 import uuid
 from contextlib import closing
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, datetime
 from typing import Optional
 
 from .schema import connect_database, database_available, initialize_database
+from .automatic_sessions import timing_guidance, tracking_bounds
 
 
 class SessionConflictError(RuntimeError):
@@ -45,6 +46,7 @@ class SessionSnapshot:
     systolic_sum: int
     diastolic_sum: int
     bpm_sum: int
+    timing: str = ""
 
 
 @dataclass(frozen=True)
@@ -184,8 +186,32 @@ def load_session_workspace(database):
                LEFT JOIN sessions AS s ON s.session_id = sr.session_id
                ORDER BY r.datetime DESC"""
         ).fetchall()
+        timing_rows = connection.execute(
+            """SELECT s.session_id, s.session_date, s.period, a.wake_time, a.bed_time, MIN(r.datetime)
+               FROM sessions s LEFT JOIN automatic_sessions a ON a.session_id = s.session_id
+               LEFT JOIN session_readings sr ON sr.session_id = s.session_id
+               LEFT JOIN readings r ON r.reading_id = sr.reading_id
+               GROUP BY s.session_id"""
+        ).fetchall()
+    morning_starts = {}
+    for _, day, period, wake, bed, first in timing_rows:
+        if period == "morning" and first is not None:
+            start = datetime.strptime(first, "%Y-%m-%d %H:%M:%S")
+            belongs = tracking_bounds(start, wake, bed)[0].date().isoformat() == day if wake else start.date().isoformat() == day
+            if belongs:
+                morning_starts.setdefault(day, []).append(start)
+    guidance = {}
+    for session_id, day, period, wake, bed, first in timing_rows:
+        if wake is None or first is None:
+            continue
+        start = datetime.strptime(first, "%Y-%m-%d %H:%M:%S")
+        if tracking_bounds(start, wake, bed)[0].date().isoformat() != day:
+            guidance[session_id] = "Review session dates"
+            continue
+        previous = [value for value in morning_starts.get(day, ()) if value <= start]
+        guidance[session_id] = timing_guidance(start, period, wake, bed, max(previous) if previous else None)
     return (
-        tuple(SessionSnapshot(*row[:8], *(int(value) for value in row[8:11])) for row in sessions),
+        tuple(SessionSnapshot(*row[:8], *(int(value) for value in row[8:11]), guidance.get(row[0], "")) for row in sessions),
         tuple(SessionReading(*row) for row in readings),
     )
 
