@@ -67,9 +67,12 @@ class SyncDialogTests(unittest.TestCase):
         self.root.update()
         settings = self.app.settings
         panel = settings.automatic_frame
+        settings.canvas.yview_moveto(1)
+        self.root.update()
         self.assertTrue(panel.winfo_ismapped())
+        self.assertGreaterEqual(panel.winfo_rooty(), settings.canvas.winfo_rooty())
         self.assertLessEqual(panel.winfo_rooty() + panel.winfo_height(),
-                             settings.winfo_rooty() + settings.winfo_height())
+                             settings.canvas.winfo_rooty() + settings.canvas.winfo_height())
         self.assertGreaterEqual(panel.winfo_width(), panel.winfo_reqwidth())
         settings.wake_time.set("18:00")
         settings.bed_time.set("10:00")

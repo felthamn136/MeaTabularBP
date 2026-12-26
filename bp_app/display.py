@@ -17,7 +17,6 @@ from typing import Optional, Tuple
 
 from .dashboard import DEFAULT_LINE_STYLE, Dashboard, WrappingFrame
 from .appearance import Appearance, apply_current_appearance, load_dark_mode, save_dark_mode
-from .branding import create_brand_label
 from .csv_import_view import CSVImportDialog
 from .date_picker import DatePicker, format_custom_date
 from .device_connection import (
@@ -412,7 +411,7 @@ class ReadingDisplay:
             self.tabs, self.database, self.appearance.dark, self.change_appearance, self.dashboard.brand_image,
         )
         self.tabs.add(self.settings, text="Settings")
-        transfer = ttk.Frame(self.tabs, padding=10)
+        transfer = ttk.Frame(self.tabs, padding=8, style="Dashboard.TFrame")
         self.tabs.add(transfer, text="Device Settings")
         self.tabs.select(self.dashboard)
         self.history_tab = str(history)
@@ -517,60 +516,78 @@ class ReadingDisplay:
         self.table.pack(side="left", fill="both", expand=True)
         scroll.pack(side="right", fill="y")
 
-        transfer_header = ttk.Frame(transfer)
-        transfer_header.pack(fill="x")
-        self.device_brand_label = create_brand_label(transfer_header, self.dashboard.brand_image)
-        if self.device_brand_label is not None:
-            self.device_brand_label.pack(side="right", anchor="ne", padx=(8, 0))
-        controls = ttk.Frame(transfer_header)
-        controls.pack(side="left", fill="both", expand=True)
+        controls = ttk.Frame(transfer, padding=(10, 8), style="DashboardCard.TFrame", relief="solid", borderwidth=1)
+        controls.pack(fill="x", pady=(0, 8))
+        ttk.Label(controls, text="DEVICE CONNECTION", style="DashboardMuted.TLabel").grid(
+            row=0, column=0, columnspan=3, sticky="w", pady=(0, 5))
         transfer_intro = ttk.Label(
             controls,
             text="Choose your monitor model and put the paired device in Bluetooth transfer mode. "
                  "Other models are supported by Omblepy but have not been tested in this app.",
-            wraplength=950, justify="left",
+            wraplength=950, justify="left", style="DashboardCard.TLabel",
         )
-        transfer_intro.grid(row=0, column=0, columnspan=3, sticky="w", pady=(0, 10))
-        controls.bind("<Configure>", lambda event: transfer_intro.configure(wraplength=max(1, event.width)), add="+")
-        ttk.Label(controls, text="Monitor model").grid(row=1, column=0, sticky="w")
+        transfer_intro.grid(row=1, column=0, columnspan=3, sticky="ew", pady=(0, 10))
+        ttk.Label(controls, text="Monitor model", style="DashboardMuted.TLabel").grid(row=2, column=0, sticky="w")
         self.model_dropdown = ttk.Combobox(
             controls, textvariable=self.model_label, values=tuple(self.model_labels), state="readonly",
         )
-        self.model_dropdown.grid(row=1, column=1, sticky="ew", padx=8)
+        self.model_dropdown.grid(row=2, column=1, sticky="ew", padx=8)
         self.model_dropdown.bind("<<ComboboxSelected>>", self.device_model_changed)
-        self.scan_button = ttk.Button(controls, text="Find nearby devices", command=self.start_device_scan)
-        self.scan_button.grid(row=1, column=2)
-        ttk.Label(controls, text="Nearby devices").grid(row=2, column=0, sticky="w", pady=(8, 0))
+        self.scan_button = ttk.Button(controls, text="Find nearby devices", command=self.start_device_scan,
+                                      style="Dashboard.TButton")
+        self.scan_button.grid(row=2, column=2, sticky="ew")
+        ttk.Label(controls, text="Nearby devices", style="DashboardMuted.TLabel").grid(
+            row=3, column=0, sticky="w", pady=(8, 0))
         self.nearby_dropdown = ttk.Combobox(controls, state="disabled")
-        self.nearby_dropdown.grid(row=2, column=1, columnspan=2, sticky="ew", padx=(8, 0), pady=(8, 0))
+        self.nearby_dropdown.grid(row=3, column=1, columnspan=2, sticky="ew", padx=(8, 0), pady=(8, 0))
         self.nearby_dropdown.bind("<<ComboboxSelected>>", self.select_discovered_device)
-        ttk.Label(controls, text="Bluetooth address").grid(row=3, column=0, sticky="w", pady=8)
+        ttk.Label(controls, text="Bluetooth address", style="DashboardMuted.TLabel").grid(
+            row=4, column=0, sticky="w", pady=8)
         self.address_entry = ttk.Entry(controls, textvariable=self.address)
-        self.address_entry.grid(row=3, column=1, sticky="ew", padx=8)
-        self.forget_device_button = ttk.Button(controls, text="Forget saved device", command=self.forget_device)
-        self.forget_device_button.grid(row=3, column=2)
-        ttk.Label(controls, text="Device name").grid(row=4, column=0, sticky="w")
-        ttk.Label(controls, textvariable=self.device_name).grid(row=4, column=1, sticky="w", padx=8)
-        ttk.Label(controls, text="Omblepy folder").grid(row=5, column=0, sticky="w", pady=(8, 0))
+        self.address_entry.grid(row=4, column=1, sticky="ew", padx=8)
+        self.forget_device_button = ttk.Button(controls, text="Forget saved device", command=self.forget_device,
+                                               style="Dashboard.TButton")
+        self.forget_device_button.grid(row=4, column=2, sticky="ew")
+        ttk.Label(controls, text="Device name", style="DashboardMuted.TLabel").grid(row=5, column=0, sticky="w")
+        device_name_label = ttk.Label(controls, textvariable=self.device_name, style="DashboardCard.TLabel",
+                                      wraplength=400, justify="left")
+        device_name_label.grid(row=5, column=1, sticky="ew", padx=8)
+        device_name_label.bind("<Configure>", lambda event: device_name_label.configure(
+            wraplength=max(1, event.width)), add="+")
+        ttk.Label(controls, text="Omblepy folder", style="DashboardMuted.TLabel").grid(
+            row=6, column=0, sticky="w", pady=(8, 0))
         self.folder_entry = ttk.Entry(controls, textvariable=self.folder)
-        self.folder_entry.grid(row=5, column=1, sticky="ew", padx=8, pady=(8, 0))
-        self.browse_button = ttk.Button(controls, text="Browse...", command=self.choose_folder)
-        self.browse_button.grid(row=5, column=2, pady=(8, 0))
+        self.folder_entry.grid(row=6, column=1, sticky="ew", padx=8, pady=(8, 0))
+        self.browse_button = ttk.Button(controls, text="Browse...", command=self.choose_folder,
+                                        style="Dashboard.TButton")
+        self.browse_button.grid(row=6, column=2, sticky="ew", pady=(8, 0))
         self.download_button = ttk.Button(
             controls, text="Connect and save device", command=lambda: self.start_download(save_device=True),
+            style="DashboardPrimary.TButton",
         )
-        self.download_button.grid(row=6, column=2, pady=(10, 0))
-        ttk.Label(controls, textvariable=self.device_status, wraplength=700).grid(
-            row=6, column=0, columnspan=2, sticky="w", pady=(10, 0),
+        self.download_button.grid(row=7, column=2, sticky="ew", pady=(10, 0))
+        device_status_label = ttk.Label(
+            controls, textvariable=self.device_status, wraplength=700, justify="left", style="DashboardCard.TLabel",
         )
+        device_status_label.grid(row=7, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        device_status_label.bind("<Configure>", lambda event: device_status_label.configure(
+            wraplength=max(1, event.width)), add="+")
+        controls.bind("<Configure>", lambda event: transfer_intro.configure(
+            wraplength=max(1, event.width - 22)), add="+")
         controls.columnconfigure(1, weight=1)
-        ttk.Label(
-            transfer,
+        safety = ttk.Frame(transfer, padding=(10, 8), style="DashboardCard.TFrame", relief="solid", borderwidth=1)
+        safety.pack(fill="x")
+        ttk.Label(safety, text="BEFORE CONNECTING", style="DashboardMuted.TLabel").pack(anchor="w", pady=(0, 5))
+        safety_guidance = ttk.Label(
+            safety,
             text="Select your device carefully: nearby names do not prove the model. The app does not pair devices "
                  "or change monitor settings. It imports user 1 readings into this person's database; "
                  "do not connect another person's monitor.",
-            wraplength=950, justify="left",
-        ).pack(anchor="w", pady=10)
+            wraplength=950, justify="left", style="DashboardCard.TLabel",
+        )
+        safety_guidance.pack(fill="x")
+        safety.bind("<Configure>", lambda event: safety_guidance.configure(
+            wraplength=max(1, event.width - 22)), add="+")
         ttk.Label(root, textvariable=self.status, padding=10).pack(fill="x")
         apply_current_appearance(root)
 

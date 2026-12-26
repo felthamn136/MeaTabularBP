@@ -11,12 +11,14 @@ from .personal_details import (
 
 class PersonalDetailsEditor(ttk.LabelFrame):
     def __init__(self, parent, database):
-        super().__init__(parent, text="Personal details", padding=8)
+        super().__init__(parent, text="Personal details", padding=8, style="SettingsCard.TLabelframe")
         self.database = database
         self.snapshot = None
         self.values = tuple(tk.StringVar(master=self) for _ in range(11))
         self.status = tk.StringVar(master=self, value="Open Settings to load personal details.")
         self.entries = []
+        self.field_labels = []
+        self.compact = None
         labels = (
             "Name *", "Date of birth * (DD/MM/YYYY)", "Address line 1 *", "Address line 2",
             "Town/City *", "County", "Postcode *", "Telephone number *", "Email address",
@@ -25,22 +27,42 @@ class PersonalDetailsEditor(ttk.LabelFrame):
         for index, (label, variable) in enumerate(zip(labels, self.values)):
             row, side = index % 6, index // 6
             column = side * 2
-            ttk.Label(self, text=label).grid(row=row, column=column, sticky="w", padx=(0, 8), pady=2)
+            field_label = ttk.Label(self, text=label, style="DashboardMuted.TLabel")
+            field_label.grid(row=row, column=column, sticky="w", padx=(0, 8), pady=2)
+            self.field_labels.append(field_label)
             entry = ttk.Entry(self, textvariable=variable, width=30, state="disabled")
             entry.grid(row=row, column=column + 1, sticky="ew", padx=(0, 20), pady=2)
             self.entries.append(entry)
             variable.trace_add("write", self.values_changed)
         self.columnconfigure(1, weight=1)
         self.columnconfigure(3, weight=1)
-        actions = ttk.Frame(self)
-        actions.grid(row=6, column=0, columnspan=4, sticky="w", pady=(6, 0))
-        self.save_button = ttk.Button(actions, text="Save Details", command=self.save, state="disabled")
+        self.actions = ttk.Frame(self, style="DashboardCard.TFrame")
+        self.actions.grid(row=6, column=0, columnspan=4, sticky="w", pady=(6, 0))
+        self.save_button = ttk.Button(self.actions, text="Save Details", command=self.save, state="disabled",
+                                      style="DashboardPrimary.TButton")
         self.save_button.pack(side="left", padx=(0, 8))
-        self.cancel_button = ttk.Button(actions, text="Cancel Details Changes", command=self.reload, state="disabled")
+        self.cancel_button = ttk.Button(self.actions, text="Cancel Details Changes", command=self.reload, state="disabled",
+                                        style="Dashboard.TButton")
         self.cancel_button.pack(side="left", padx=(0, 8))
-        self.reload_button = ttk.Button(actions, text="Reload Details", command=self.reload)
+        self.reload_button = ttk.Button(self.actions, text="Reload Details", command=self.reload, style="Dashboard.TButton")
         self.reload_button.pack(side="left")
-        ttk.Label(self, textvariable=self.status).grid(row=7, column=0, columnspan=4, sticky="w", pady=(5, 0))
+        self.status_label = ttk.Label(self, textvariable=self.status, style="DashboardCard.TLabel", justify="left")
+        self.status_label.grid(row=7, column=0, columnspan=4, sticky="ew", pady=(5, 0))
+        self.bind("<Configure>", self.reflow, add="+")
+
+    def reflow(self, event):
+        self.status_label.configure(wraplength=max(1, event.width - 18))
+        compact = event.width < 1050
+        if compact == self.compact:
+            return
+        self.compact = compact
+        for index, (label, entry) in enumerate(zip(self.field_labels, self.entries)):
+            row, side = (index, 0) if compact else (index % 6, index // 6)
+            label.grid_configure(row=row, column=side * 2)
+            entry.grid_configure(row=row, column=side * 2 + 1)
+        self.columnconfigure(3, weight=0 if compact else 1)
+        self.actions.grid_configure(row=11 if compact else 6, columnspan=2 if compact else 4)
+        self.status_label.grid_configure(row=12 if compact else 7, columnspan=2 if compact else 4)
 
     def is_dirty(self):
         if self.snapshot is None:

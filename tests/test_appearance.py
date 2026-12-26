@@ -264,45 +264,227 @@ class AppearanceTests(unittest.TestCase):
                                     or second.winfo_y() + second.winfo_height() <= first.winfo_y()
                                 )
 
-    def test_other_tabs_show_the_same_logo_without_covering_controls(self):
+    def test_statistics_cards_fit_in_both_themes(self):
         self.root.attributes("-alpha", 0)
         self.root.deiconify()
-        self.root.update()
         app = self.app
-        image = app.dashboard.brand_image
-        logos = (app.statistics.brand_label, app.medication_register.brand_label,
-                 app.settings.brand_label, app.device_brand_label)
+        view = app.statistics
+        app.tabs.select(view)
+        for dark in (False, True):
+            if dark:
+                app.settings.dark_mode_button.invoke()
+            for geometry in ("1280x720", "800x600"):
+                with self.subTest(dark=dark, geometry=geometry):
+                    self.root.geometry(geometry)
+                    self.root.update()
+                    view.period_text.set("Selected period: 01/01/2020 - 31/12/2026")
+                    for values in view.values.values():
+                        for variable, unit in values:
+                            variable.set(f"150 {unit}")
+                    self.root.update()
+                    widgets = [view]
+                    for widget in widgets:
+                        widgets.extend(widget.winfo_children())
+                    self.assertFalse(any(
+                        isinstance(widget, ttk.Label)
+                        and str(app.dashboard.brand_image) in widget.tk.splitlist(widget.cget("image"))
+                        for widget in widgets
+                    ))
+                    self.assertEqual(view.cget("style"), "Dashboard.TFrame")
+                    value_names = {str(variable) for values in view.values.values() for variable, _ in values}
+                    labels = [widget for widget in widgets if isinstance(widget, ttk.Label)
+                              and str(widget.cget("textvariable")) in value_names]
+                    self.assertEqual(len(labels), 9)
+                    for label in labels:
+                        self.assertTrue(label.winfo_ismapped())
+                        self.assertEqual(label.cget("style"), "DashboardCard.TLabel")
+                        self.assertGreaterEqual(label.winfo_width(), label.winfo_reqwidth())
+                        self.assertLessEqual(label.winfo_rootx() + label.winfo_width(),
+                                             view.winfo_rootx() + view.winfo_width())
+                        self.assertLessEqual(label.winfo_rooty() + label.winfo_height(),
+                                             view.winfo_rooty() + view.winfo_height())
+                    for index, first in enumerate(labels):
+                        for second in labels[index + 1:]:
+                            self.assertTrue(
+                                first.winfo_rootx() + first.winfo_width() <= second.winfo_rootx()
+                                or second.winfo_rootx() + second.winfo_width() <= first.winfo_rootx()
+                                or first.winfo_rooty() + first.winfo_height() <= second.winfo_rooty()
+                                or second.winfo_rooty() + second.winfo_height() <= first.winfo_rooty()
+                            )
+                    summary = next(widget for widget in widgets if isinstance(widget, WrappingFrame))
+                    for item in summary.items:
+                        self.assertTrue(item.winfo_ismapped())
+                        self.assertLessEqual(item.winfo_x() + item.winfo_width(), summary.winfo_width())
+                        self.assertLessEqual(item.winfo_y() + item.winfo_height(), summary.winfo_height())
 
-        def rectangle(widget):
-            x, y = widget.winfo_rootx(), widget.winfo_rooty()
-            return (x, y, x + widget.winfo_width(), y + widget.winfo_height())
+    def test_medication_register_layout_fits_and_uses_dashboard_styles(self):
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        app = self.app
+        view = app.medication_register
+        app.tabs.select(view)
+        for dark in (False, True):
+            if dark:
+                app.settings.dark_mode_button.invoke()
+            for geometry in ("1280x720", "800x600"):
+                with self.subTest(dark=dark, geometry=geometry):
+                    self.root.geometry(geometry)
+                    self.root.update()
+                    view.status.set("Could not refresh medication records; displayed entries may be out of date.")
+                    self.root.update()
+                    widgets = [view]
+                    for widget in widgets:
+                        widgets.extend(widget.winfo_children())
+                    self.assertFalse(any(
+                        isinstance(widget, ttk.Label)
+                        and str(app.dashboard.brand_image) in widget.tk.splitlist(widget.cget("image"))
+                        for widget in widgets
+                    ))
+                    self.assertEqual(view.cget("style"), "Dashboard.TFrame")
+                    guidance = [widget for widget in widgets if isinstance(widget, ttk.Label) and widget.cget("text") in (
+                        "Record prescribed information only. No treatment or dosage advice is provided.",
+                        "No entry does not mean a missed dose or non-compliance. Entries are not independently verified.",
+                    )]
+                    self.assertEqual(len(guidance), 2)
+                    for label in guidance:
+                        self.assertTrue(label.winfo_ismapped())
+                        self.assertGreaterEqual(label.winfo_height(), label.winfo_reqheight())
+                        self.assertLessEqual(label.winfo_rootx() + label.winfo_width(),
+                                             view.winfo_rootx() + view.winfo_width())
+                    for table in (view.medication_table, view.event_table):
+                        self.assertEqual(table.cget("style"), "History.Treeview")
+                        self.assertTrue(table.winfo_ismapped())
+                        self.assertGreaterEqual(table.winfo_height(), 100)
+                        self.assertGreaterEqual(table.master.master.winfo_width(), view.winfo_width() - 20)
+                        self.assertLessEqual(table.winfo_rooty() + table.winfo_height(),
+                                             view.winfo_rooty() + view.winfo_height())
+                        scrollbars = [child for child in table.master.winfo_children()
+                                      if isinstance(child, ttk.Scrollbar)]
+                        self.assertEqual(len(scrollbars), 2)
+                        self.assertTrue(all(child.winfo_ismapped() for child in scrollbars))
+                    for button in (widget for widget in widgets if isinstance(widget, ttk.Button)):
+                        self.assertTrue(button.winfo_ismapped())
+                        self.assertLessEqual(button.winfo_rootx() + button.winfo_width(),
+                                             view.winfo_rootx() + view.winfo_width())
+                        self.assertLessEqual(button.winfo_rooty() + button.winfo_height(),
+                                             view.winfo_rooty() + view.winfo_height())
+                    for frame in (widget for widget in widgets if isinstance(widget, WrappingFrame)):
+                        for item in frame.items:
+                            self.assertLessEqual(item.winfo_x() + item.winfo_width(), frame.winfo_width())
+                            self.assertLessEqual(item.winfo_y() + item.winfo_height(), frame.winfo_height())
+                            self.assertGreaterEqual(item.winfo_width(), item.winfo_reqwidth())
+                        for index, first in enumerate(frame.items):
+                            for second in frame.items[index + 1:]:
+                                self.assertTrue(
+                                    first.winfo_x() + first.winfo_width() <= second.winfo_x()
+                                    or second.winfo_x() + second.winfo_width() <= first.winfo_x()
+                                    or first.winfo_y() + first.winfo_height() <= second.winfo_y()
+                                    or second.winfo_y() + second.winfo_height() <= first.winfo_y()
+                                )
 
-        def overlaps(first, second):
-            return first[0] < second[2] and first[2] > second[0] and first[1] < second[3] and first[3] > second[1]
-
-        for geometry in ("1280x720", "800x600"):
-            self.root.geometry(geometry)
-            for tab, logo in zip(app.tabs.tabs()[3:], logos):
-                app.tabs.select(tab)
-                self.root.update()
-                frame = self.root.nametowidget(tab)
-                self.assertIs(logo.image, image)
-                self.assertTrue(logo.winfo_ismapped())
-                self.assertGreaterEqual(logo.winfo_width(), image.width())
-                self.assertGreaterEqual(logo.winfo_height(), image.height())
-                self.assertLessEqual(frame.winfo_rootx() + frame.winfo_width() - rectangle(logo)[2], 16)
-                widgets = [frame]
-                for widget in widgets:
-                    widgets.extend(widget.winfo_children())
-                for widget in widgets:
-                    if widget is logo or not widget.winfo_ismapped() or widget.winfo_children():
-                        continue
-                    self.assertFalse(overlaps(rectangle(widget), rectangle(logo)), (geometry, tab, str(widget)))
+    def test_settings_cards_are_responsive_and_scrollable_in_both_themes(self):
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        app = self.app
         app.tabs.select(app.settings)
-        self.root.update()
-        app.settings.dark_mode_button.invoke()
-        self.root.update()
-        self.assertTrue(app.settings.brand_label.winfo_ismapped())
+        settings = app.settings
+        self.assertFalse(hasattr(settings, "brand_label"))
+        advisory = next(widget for widget in settings.gp_details.winfo_children()
+                        if widget.winfo_class() == "TLabel" and "Before emailing" in widget.cget("text"))
+        controls = (
+            settings.backup_button, *settings.personal_details.entries, settings.personal_details.save_button,
+            *settings.gp_details.entries, settings.gp_details.save_button, advisory,
+            *settings.entries, settings.save_button, settings.automatic_frame,
+        )
+        for dark in (False, True):
+            if settings.dark_mode.get() != dark:
+                settings.dark_mode_button.invoke()
+            for geometry in ("1280x720", "800x600"):
+                with self.subTest(dark=dark, geometry=geometry):
+                    self.root.geometry(geometry)
+                    self.root.update()
+                    self.assertEqual(settings.personal_details.cget("style"), "SettingsCard.TLabelframe")
+                    self.assertEqual(settings.gp_details.cget("style"), "SettingsCard.TLabelframe")
+                    self.assertEqual(settings.automatic_frame.cget("style"), "SettingsCard.TLabelframe")
+                    self.assertEqual(ttk.Style(self.root).lookup("SettingsCard.TLabelframe", "background"),
+                                     DARK_SURFACE if dark else "#ffffff")
+                    self.assertEqual(settings.compact, geometry == "800x600")
+                    canvas = settings.canvas
+                    canvas.yview_moveto(0)
+                    self.root.update()
+                    if canvas.yview()[1] < 1:
+                        settings.personal_details.entries[0].event_generate("<MouseWheel>", delta=-120)
+                        self.root.update()
+                        self.assertGreater(canvas.yview()[0], 0)
+                    for control in controls:
+                        control.event_generate("<FocusIn>")
+                        self.root.update()
+                        self.assertGreaterEqual(control.winfo_rootx(), canvas.winfo_rootx())
+                        self.assertLessEqual(control.winfo_rootx() + control.winfo_width(),
+                                             canvas.winfo_rootx() + canvas.winfo_width())
+                        self.assertGreaterEqual(control.winfo_rooty(), canvas.winfo_rooty())
+                        self.assertLessEqual(control.winfo_rooty() + control.winfo_height(),
+                                             canvas.winfo_rooty() + canvas.winfo_height())
+
+    def test_device_settings_cards_fit_in_both_themes(self):
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        app = self.app
+        tab = next(tab for tab in app.tabs.tabs() if app.tabs.tab(tab, "text") == "Device Settings")
+        app.tabs.select(tab)
+        frame = self.root.nametowidget(tab)
+        self.assertFalse(hasattr(app, "device_brand_label"))
+        app.device_name.set("W" * 248)
+        app.device_status.set(
+            "No nearby devices found. Check Bluetooth and transfer mode, then search again or enter an address."
+        )
+        controls = (app.model_dropdown, app.scan_button, app.nearby_dropdown, app.address_entry,
+                    app.forget_device_button, app.folder_entry, app.browse_button, app.download_button)
+        for dark in (False, True):
+            if app.settings.dark_mode.get() != dark:
+                app.settings.dark_mode_button.invoke()
+            for geometry in ("1280x720", "800x600"):
+                with self.subTest(dark=dark, geometry=geometry):
+                    self.root.geometry(geometry)
+                    self.root.update()
+                    self.assertEqual(frame.cget("style"), "Dashboard.TFrame")
+                    cards = frame.winfo_children()
+                    self.assertEqual(len(cards), 2)
+                    self.assertTrue(all(card.cget("style") == "DashboardCard.TFrame" for card in cards))
+                    self.assertEqual(ttk.Style(self.root).lookup("DashboardCard.TFrame", "background"),
+                                     DARK_SURFACE if dark else "#ffffff")
+                    widgets = [frame]
+                    for widget in widgets:
+                        widgets.extend(widget.winfo_children())
+                    self.assertFalse(any(
+                        isinstance(widget, ttk.Label)
+                        and str(app.dashboard.brand_image) in widget.tk.splitlist(widget.cget("image"))
+                        for widget in widgets
+                    ))
+                    labels = [widget for widget in widgets if isinstance(widget, ttk.Label)]
+                    self.assertTrue(any("do not connect another person's monitor" in label.cget("text")
+                                        for label in labels))
+                    for widget in (*cards, *labels, *controls):
+                        self.assertTrue(widget.winfo_ismapped(), str(widget))
+                        self.assertGreaterEqual(widget.winfo_width(), widget.winfo_reqwidth(), str(widget))
+                        self.assertGreaterEqual(widget.winfo_height(), widget.winfo_reqheight(), str(widget))
+                        self.assertGreaterEqual(widget.winfo_rootx(), frame.winfo_rootx())
+                        self.assertGreaterEqual(widget.winfo_rooty(), frame.winfo_rooty())
+                        self.assertLessEqual(widget.winfo_rootx() + widget.winfo_width(),
+                                             frame.winfo_rootx() + frame.winfo_width())
+                        self.assertLessEqual(widget.winfo_rooty() + widget.winfo_height(),
+                                             frame.winfo_rooty() + frame.winfo_height())
+                    self.assertLessEqual(cards[0].winfo_rooty() + cards[0].winfo_height(), cards[1].winfo_rooty())
+                    leaves = [*labels, *controls]
+                    for index, first in enumerate(leaves):
+                        for second in leaves[index + 1:]:
+                            self.assertTrue(
+                                first.winfo_rootx() + first.winfo_width() <= second.winfo_rootx()
+                                or second.winfo_rootx() + second.winfo_width() <= first.winfo_rootx()
+                                or first.winfo_rooty() + first.winfo_height() <= second.winfo_rooty()
+                                or second.winfo_rooty() + second.winfo_height() <= first.winfo_rooty(),
+                                (str(first), str(second)),
+                            )
 
     def test_dark_mode_styles_widgets_and_popups_without_changing_chart_palette(self):
         self.root.update()

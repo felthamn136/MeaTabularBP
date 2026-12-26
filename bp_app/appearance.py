@@ -80,6 +80,10 @@ class Appearance:
         style.configure("DashboardCard.TFrame", background=surface)
         style.configure("DashboardCard.TLabel", background=surface, foreground=foreground)
         style.configure("DashboardMuted.TLabel", background=surface, foreground=muted)
+        style.configure("SettingsCard.TLabelframe", background=surface, foreground=foreground,
+                        relief="solid", borderwidth=1)
+        style.configure("SettingsCard.TLabelframe.Label", background=surface, foreground=foreground,
+                        font=self.heading_font)
         style.configure("DashboardCard.TCheckbutton", background=surface, foreground=foreground)
         style.map("DashboardCard.TCheckbutton", background=[("active", surface)],
                   foreground=[("disabled", DARK_DISABLED if dark else "#707880")])

@@ -5,8 +5,7 @@ import tkinter as tk
 from datetime import date
 from tkinter import messagebox, ttk
 
-from .branding import create_brand_label
-
+from .dashboard import WrappingFrame
 from .date_picker import format_custom_date
 from .medications import (
     EventInput, MedicationConflictError, MedicationInput, REPORTED_STATUSES,
@@ -180,7 +179,7 @@ class EventDialog(tk.Toplevel):
 
 class MedicationRegister(ttk.Frame):
     def __init__(self, parent, database, parse_date, center_window, brand_image=None):
-        super().__init__(parent, padding=8)
+        super().__init__(parent, padding=8, style="Dashboard.TFrame")
         self.database = database
         self.parse_date = parse_date
         self.center_window = center_window
@@ -192,57 +191,66 @@ class MedicationRegister(ttk.Frame):
         self.rowconfigure(0, weight=1, minsize=160)
         self.rowconfigure(1, weight=1, minsize=160)
 
-        self.brand_label = create_brand_label(self, brand_image)
-        if self.brand_label is not None:
-            self.brand_label.grid(row=0, column=1, sticky="ne", padx=(8, 0))
-        register = ttk.LabelFrame(self, text="Patient-entered medication register", padding=8)
+        register = ttk.Frame(self, padding=(8, 6), style="DashboardCard.TFrame", relief="solid", borderwidth=1)
         register.grid(row=0, column=0, sticky="nsew", pady=(0, 8))
         register.columnconfigure(0, weight=1)
-        register.rowconfigure(1, weight=1)
-        ttk.Label(register, text="Record prescribed information only. No treatment or dosage advice is provided.").grid(
-            row=0, column=0, sticky="w", pady=(0, 4)
+        register.rowconfigure(2, weight=1)
+        actions = WrappingFrame(register, style="DashboardCard.TFrame", gap=8)
+        actions.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        actions.add(ttk.Label(actions, text="PATIENT-ENTERED MEDICATION REGISTER", style="DashboardMuted.TLabel"))
+        self.add_button = ttk.Button(actions, text="Add medication", command=self.add, style="DashboardPrimary.TButton")
+        self.edit_button = ttk.Button(actions, text="Edit selected", command=self.edit, style="Dashboard.TButton")
+        self.archive_button = ttk.Button(actions, text="Archive selected", command=self.archive, style="Dashboard.TButton")
+        for button in (self.add_button, self.edit_button, self.archive_button,
+                       ttk.Button(actions, text="Refresh", command=self.refresh, style="Dashboard.TButton")):
+            actions.add(button)
+        guidance = ttk.Label(
+            register, text="Record prescribed information only. No treatment or dosage advice is provided.",
+            style="DashboardCard.TLabel", justify="left",
         )
+        guidance.grid(row=1, column=0, sticky="ew", pady=(0, 4))
+        register.bind("<Configure>", lambda event, label=guidance: label.configure(wraplength=max(1, event.width - 18)))
         self.medication_table = self.make_table(register, (
             ("name", "Medication", 180), ("strength", "Strength", 120), ("schedule", "Prescribed schedule", 210),
             ("start", "Start date", 110), ("end", "End date", 110), ("status", "Status", 90),
         ))
-        actions = ttk.Frame(register)
-        actions.grid(row=2, column=0, sticky="w", pady=(5, 0))
-        self.add_button = ttk.Button(actions, text="Add medication", command=self.add)
-        self.add_button.pack(side="left", padx=(0, 8))
-        self.edit_button = ttk.Button(actions, text="Edit selected", command=self.edit)
-        self.edit_button.pack(side="left", padx=(0, 8))
-        self.archive_button = ttk.Button(actions, text="Archive selected", command=self.archive)
-        self.archive_button.pack(side="left", padx=(0, 8))
-        ttk.Button(actions, text="Refresh", command=self.refresh).pack(side="left")
-
-        events = ttk.LabelFrame(self, text="Patient-reported medication events", padding=8)
-        events.grid(row=1, column=0, columnspan=2, sticky="nsew")
+        events = ttk.Frame(self, padding=(8, 6), style="DashboardCard.TFrame", relief="solid", borderwidth=1)
+        events.grid(row=1, column=0, sticky="nsew")
         events.columnconfigure(0, weight=1)
-        events.rowconfigure(1, weight=1)
-        ttk.Label(
+        events.rowconfigure(2, weight=1)
+        actions = WrappingFrame(events, style="DashboardCard.TFrame", gap=8)
+        actions.grid(row=0, column=0, sticky="ew", pady=(0, 4))
+        actions.add(ttk.Label(actions, text="PATIENT-REPORTED MEDICATION EVENTS", style="DashboardMuted.TLabel"))
+        self.record_button = ttk.Button(actions, text="Record event", command=self.record_event,
+                                        style="DashboardPrimary.TButton")
+        self.edit_event_button = ttk.Button(actions, text="Edit selected event", command=self.edit_event,
+                                            style="Dashboard.TButton")
+        for button in (self.record_button, self.edit_event_button,
+                       ttk.Button(actions, text="Refresh events", command=self.refresh, style="Dashboard.TButton")):
+            actions.add(button)
+        guidance = ttk.Label(
             events, text="No entry does not mean a missed dose or non-compliance. Entries are not independently verified.",
-        ).grid(row=0, column=0, sticky="w", pady=(0, 4))
+            style="DashboardCard.TLabel", justify="left",
+        )
+        guidance.grid(row=1, column=0, sticky="ew", pady=(0, 4))
+        events.bind("<Configure>", lambda event, label=guidance: label.configure(wraplength=max(1, event.width - 18)))
         self.event_table = self.make_table(events, (
             ("date", "Date", 105), ("medication", "Medication", 180), ("status", "Reported status", 130),
             ("time", "Actual time", 100), ("notes", "Notes", 260),
         ))
-        actions = ttk.Frame(events)
-        actions.grid(row=2, column=0, sticky="w", pady=(5, 0))
-        self.record_button = ttk.Button(actions, text="Record event", command=self.record_event)
-        self.record_button.pack(side="left", padx=(0, 8))
-        self.edit_event_button = ttk.Button(actions, text="Edit selected event", command=self.edit_event)
-        self.edit_event_button.pack(side="left", padx=(0, 8))
-        ttk.Button(actions, text="Refresh events", command=self.refresh).pack(side="left")
-        ttk.Label(self, textvariable=self.status).grid(row=2, column=0, columnspan=2, sticky="w", pady=(4, 0))
+        status = ttk.Label(self, textvariable=self.status, style="DashboardBrand.TLabel", font="TkDefaultFont",
+                           justify="left")
+        status.grid(row=2, column=0, sticky="ew", pady=(4, 0))
+        self.bind("<Configure>", lambda event: status.configure(wraplength=max(1, event.width - 18)), add="+")
 
     @staticmethod
     def make_table(parent, columns):
-        frame = ttk.Frame(parent)
-        frame.grid(row=1, column=0, sticky="nsew")
+        frame = ttk.Frame(parent, style="DashboardCard.TFrame")
+        frame.grid(row=2, column=0, sticky="nsew")
         frame.columnconfigure(0, weight=1)
         frame.rowconfigure(0, weight=1)
-        table = ttk.Treeview(frame, columns=[column[0] for column in columns], show="headings", selectmode="browse")
+        table = ttk.Treeview(frame, columns=[column[0] for column in columns], show="headings", selectmode="browse",
+                             style="History.Treeview")
         for key, heading, width in columns:
             table.heading(key, text=heading)
             table.column(key, width=width, minwidth=width, anchor="w")

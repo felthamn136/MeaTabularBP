@@ -9,7 +9,7 @@ from .gp_details import GPDetailsConflictError, load_gp_details, parse_gp_detail
 
 class GPDetailsEditor(ttk.LabelFrame):
     def __init__(self, parent, database):
-        super().__init__(parent, text="General practitioner details", padding=8)
+        super().__init__(parent, text="General practitioner details", padding=8, style="SettingsCard.TLabelframe")
         self.database = database
         self.snapshot = None
         self.values = tuple(tk.StringVar(master=self) for _ in range(9))
@@ -20,29 +20,35 @@ class GPDetailsEditor(ttk.LabelFrame):
             "Postcode", "Telephone number", "Practice email address",
         )
         for row, (label, variable) in enumerate(zip(labels, self.values)):
-            ttk.Label(self, text=label).grid(row=row, column=0, sticky="w", padx=(0, 8), pady=1)
+            ttk.Label(self, text=label, style="DashboardMuted.TLabel").grid(row=row, column=0, sticky="w", padx=(0, 8), pady=1)
             entry = ttk.Entry(self, textvariable=variable, width=30, state="disabled")
             entry.grid(row=row, column=1, sticky="ew", pady=1)
             self.entries.append(entry)
             variable.trace_add("write", self.values_changed)
         self.columnconfigure(1, weight=1)
-        actions = ttk.Frame(self)
+        actions = ttk.Frame(self, style="DashboardCard.TFrame")
         actions.grid(row=9, column=0, columnspan=2, sticky="w", pady=(5, 0))
-        self.save_button = ttk.Button(actions, text="Save GP Details", command=self.save, state="disabled")
+        self.save_button = ttk.Button(actions, text="Save GP Details", command=self.save, state="disabled",
+                                      style="DashboardPrimary.TButton")
         self.save_button.pack(side="left", padx=(0, 8))
-        self.cancel_button = ttk.Button(actions, text="Cancel GP Changes", command=self.reload, state="disabled")
+        self.cancel_button = ttk.Button(actions, text="Cancel GP Changes", command=self.reload, state="disabled",
+                                        style="Dashboard.TButton")
         self.cancel_button.pack(side="left", padx=(0, 8))
-        self.reload_button = ttk.Button(actions, text="Reload GP Details", command=self.reload)
+        self.reload_button = ttk.Button(actions, text="Reload GP Details", command=self.reload, style="Dashboard.TButton")
         self.reload_button.pack(side="left")
-        ttk.Label(self, textvariable=self.status, wraplength=480).grid(
-            row=10, column=0, columnspan=2, sticky="w", pady=(4, 0)
-        )
-        ttk.Label(
+        status = ttk.Label(self, textvariable=self.status, wraplength=480, style="DashboardCard.TLabel", justify="left")
+        status.grid(row=10, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        advisory = ttk.Label(
             self,
             text="Before emailing a blood pressure report, please check that your GP practice "
                  "accepts reports by email and can receive patient-identifiable information securely.",
-            wraplength=480, justify="left",
-        ).grid(row=11, column=0, columnspan=2, sticky="w", pady=(4, 0))
+            wraplength=480, justify="left", style="DashboardMuted.TLabel",
+        )
+        advisory.grid(row=11, column=0, columnspan=2, sticky="ew", pady=(4, 0))
+        self.bind("<Configure>", lambda event: (
+            status.configure(wraplength=max(1, event.width - 18)),
+            advisory.configure(wraplength=max(1, event.width - 18)),
+        ), add="+")
 
     def is_dirty(self):
         if self.snapshot is None:

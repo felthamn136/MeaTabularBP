@@ -7,7 +7,6 @@ from pathlib import Path
 from tkinter import filedialog, messagebox, ttk
 
 from .automatic_sessions import AutomaticSessionSettings, load_settings, save_settings
-from .branding import create_brand_label
 from .gp_details_view import GPDetailsEditor
 from .personal_details_view import PersonalDetailsEditor
 from .paths import create_user_backup
@@ -16,71 +15,91 @@ from .targets import TargetConflictError, load_targets, parse_targets, save_targ
 
 class Settings(ttk.Frame):
     def __init__(self, parent, database, dark_mode, change_appearance, brand_image=None):
-        super().__init__(parent, padding=12)
+        super().__init__(parent, padding=8, style="Dashboard.TFrame")
         self.database = database
         self.snapshot = None
         self.values = tuple(tk.StringVar(master=self) for _ in range(4))
         self.status = tk.StringVar(master=self, value="Open Settings to load personal ranges.")
 
-        header = ttk.Frame(self)
-        header.pack(fill="x", anchor="n", pady=(0, 12))
-        self.brand_label = create_brand_label(header, brand_image)
-        if self.brand_label is not None:
-            self.brand_label.pack(side="right", anchor="ne", padx=(8, 0))
-        header_content = ttk.Frame(header)
-        header_content.pack(side="left", fill="both", expand=True)
-        appearance = ttk.Frame(header_content)
-        appearance.pack(fill="x", anchor="n", pady=(0, 10))
+        self.canvas = tk.Canvas(self, highlightthickness=0, background="#f3f6fa")
+        scrollbar = ttk.Scrollbar(self, orient="vertical", command=self.canvas.yview)
+        self.canvas.configure(yscrollcommand=scrollbar.set)
+        scrollbar.pack(side="right", fill="y")
+        self.canvas.pack(side="left", fill="both", expand=True)
+        content = ttk.Frame(self.canvas, style="Dashboard.TFrame")
+        window = self.canvas.create_window(0, 0, window=content, anchor="nw")
+        self.canvas.bind("<Configure>", lambda event: self.canvas.itemconfigure(window, width=event.width))
+        content.bind("<Configure>", lambda _event: self.canvas.configure(scrollregion=self.canvas.bbox("all")))
+
+        appearance = ttk.Frame(content, padding=8, style="DashboardCard.TFrame")
+        appearance.pack(fill="x", pady=(0, 8))
         self.dark_mode = tk.BooleanVar(master=self, value=dark_mode)
         self.dark_mode_button = ttk.Checkbutton(
             appearance, text="Dark mode", variable=self.dark_mode,
-            command=lambda: change_appearance(self.dark_mode),
+            command=lambda: change_appearance(self.dark_mode), style="DashboardCard.TCheckbutton",
         )
         self.dark_mode_button.pack(side="left")
-        ttk.Label(appearance, text="Chart accessibility colours and PDF reports are unchanged.").pack(
+        ttk.Label(appearance, text="Chart accessibility colours and PDF reports are unchanged.",
+                  style="DashboardMuted.TLabel").pack(
             side="left", padx=(12, 0)
         )
-        self.backup_button = ttk.Button(appearance, text="Back up database...", command=self.backup)
+        self.backup_button = ttk.Button(appearance, text="Back up database...", command=self.backup,
+                                        style="Dashboard.TButton")
         self.backup_button.pack(side="left", padx=(12, 0))
 
-        self.personal_details = PersonalDetailsEditor(header_content, database)
-        self.personal_details.pack(fill="x", anchor="n")
-        lower = ttk.Frame(self)
-        lower.pack(fill="x", anchor="n")
-        lower.columnconfigure(0, weight=1)
-        lower.columnconfigure(1, weight=1)
-        self.gp_details = GPDetailsEditor(lower, database)
-        self.gp_details.grid(row=0, column=0, sticky="new", padx=(0, 12))
-        right = ttk.Frame(lower)
-        right.grid(row=0, column=1, sticky="new")
-        targets = ttk.LabelFrame(right, text="Personal blood pressure ranges", padding=8)
+        self.personal_details = PersonalDetailsEditor(content, database)
+        self.personal_details.pack(fill="x", pady=(0, 8))
+        self.lower = ttk.Frame(content, style="Dashboard.TFrame")
+        self.lower.pack(fill="x")
+        self.lower.columnconfigure(0, weight=1, uniform="settings")
+        self.lower.columnconfigure(1, weight=1, uniform="settings")
+        self.gp_details = GPDetailsEditor(self.lower, database)
+        self.gp_details.grid(row=0, column=0, sticky="new", padx=(0, 8))
+        self.right = ttk.Frame(self.lower, style="Dashboard.TFrame")
+        self.right.grid(row=0, column=1, sticky="new")
+        self.compact = None
+        self.lower.bind("<Configure>", self.reflow, add="+")
+        targets = ttk.LabelFrame(self.right, text="Personal blood pressure ranges", padding=8,
+                                 style="SettingsCard.TLabelframe")
         targets.pack(fill="x")
-        ttk.Label(
-            targets, text="Enter the ranges agreed with your clinician. No default ranges are set."
-        ).grid(row=0, column=0, columnspan=2, sticky="w", pady=(0, 5))
+        target_guidance = ttk.Label(
+            targets, text="Enter the ranges agreed with your clinician. No default ranges are set.",
+            style="DashboardMuted.TLabel", justify="left",
+        )
+        target_guidance.grid(row=0, column=0, columnspan=2, sticky="ew", pady=(0, 5))
         self.entries = []
         for row, (label, variable) in enumerate(zip(
             ("Systolic lower (mmHg)", "Systolic upper (mmHg)",
              "Diastolic lower (mmHg)", "Diastolic upper (mmHg)"),
             self.values,
         ), start=1):
-            ttk.Label(targets, text=label).grid(row=row, column=0, sticky="w", padx=(0, 16), pady=2)
+            ttk.Label(targets, text=label, style="DashboardMuted.TLabel").grid(
+                row=row, column=0, sticky="w", padx=(0, 16), pady=2)
             entry = ttk.Entry(targets, textvariable=variable, width=12, state="disabled")
             entry.grid(row=row, column=1, sticky="w", pady=2)
             self.entries.append(entry)
-        actions = ttk.Frame(targets)
+        actions = ttk.Frame(targets, style="DashboardCard.TFrame")
         actions.grid(row=5, column=0, columnspan=2, sticky="w", pady=(5, 0))
-        self.save_button = ttk.Button(actions, text="Save Ranges", command=self.save, state="disabled")
+        self.save_button = ttk.Button(actions, text="Save Ranges", command=self.save, state="disabled",
+                                      style="DashboardPrimary.TButton")
         self.save_button.pack(side="left", padx=(0, 8))
-        self.cancel_button = ttk.Button(actions, text="Cancel Changes", command=self.reload, state="disabled")
+        self.cancel_button = ttk.Button(actions, text="Cancel Changes", command=self.reload, state="disabled",
+                                        style="Dashboard.TButton")
         self.cancel_button.pack(side="left", padx=(0, 8))
-        self.reload_button = ttk.Button(actions, text="Reload Ranges", command=self.reload)
+        self.reload_button = ttk.Button(actions, text="Reload Ranges", command=self.reload, style="Dashboard.TButton")
         self.reload_button.pack(side="left")
-        ttk.Label(targets, textvariable=self.status).grid(row=6, column=0, columnspan=2, sticky="w", pady=(10, 0))
+        target_status = ttk.Label(targets, textvariable=self.status, style="DashboardCard.TLabel", justify="left")
+        target_status.grid(row=6, column=0, columnspan=2, sticky="ew", pady=(10, 0))
+        targets.columnconfigure(1, weight=1)
+        targets.bind("<Configure>", lambda event: (
+            target_guidance.configure(wraplength=max(1, event.width - 18)),
+            target_status.configure(wraplength=max(1, event.width - 18)),
+        ), add="+")
         for variable in self.values:
             variable.trace_add("write", self.values_changed)
 
-        automatic = ttk.LabelFrame(right, text="Bluetooth session assignment", padding=8)
+        automatic = ttk.LabelFrame(self.right, text="Bluetooth session assignment", padding=8,
+                                   style="SettingsCard.TLabelframe")
         self.automatic_frame = automatic
         automatic.pack(fill="x", pady=(8, 0))
         self.automatic_snapshot = None
@@ -89,14 +108,65 @@ class Settings(ttk.Frame):
         self.wake_time = tk.StringVar(master=self)
         self.bed_time = tk.StringVar(master=self)
         ttk.Checkbutton(automatic, text="Automatically assign new Bluetooth readings",
-                        variable=self.automatic_enabled).grid(row=0, column=0, columnspan=4, sticky="w")
-        ttk.Label(automatic, text="Wake (HH:MM):").grid(row=1, column=0, sticky="w")
+                        variable=self.automatic_enabled, style="DashboardCard.TCheckbutton").grid(
+                            row=0, column=0, columnspan=4, sticky="w")
+        ttk.Label(automatic, text="Wake (HH:MM):", style="DashboardMuted.TLabel").grid(row=1, column=0, sticky="w")
         ttk.Entry(automatic, textvariable=self.wake_time, width=8).grid(row=1, column=1, padx=(4, 12))
-        ttk.Label(automatic, text="Bed (HH:MM):").grid(row=1, column=2, sticky="w")
+        ttk.Label(automatic, text="Bed (HH:MM):", style="DashboardMuted.TLabel").grid(row=1, column=2, sticky="w")
         ttk.Entry(automatic, textvariable=self.bed_time, width=8).grid(row=1, column=3, padx=(4, 12))
-        ttk.Button(automatic, text="Save", command=self.save_automatic).grid(row=1, column=4)
+        ttk.Button(automatic, text="Save", command=self.save_automatic, style="DashboardPrimary.TButton").grid(
+            row=1, column=4)
         self.automatic_status = tk.StringVar(master=self, value="Open Settings to load Bluetooth session settings.")
-        ttk.Label(automatic, textvariable=self.automatic_status).grid(row=2, column=0, columnspan=5, sticky="w")
+        automatic_status = ttk.Label(automatic, textvariable=self.automatic_status,
+                                     style="DashboardCard.TLabel", justify="left")
+        automatic_status.grid(row=2, column=0, columnspan=5, sticky="ew")
+        automatic.bind("<Configure>", lambda event: automatic_status.configure(
+            wraplength=max(1, event.width - 18)), add="+")
+        self.canvas.bind("<MouseWheel>", self.scroll_wheel, add="+")
+        self.canvas.bind("<Button-4>", self.scroll_wheel, add="+")
+        self.canvas.bind("<Button-5>", self.scroll_wheel, add="+")
+        self.bind_scrolling(content)
+
+    def reflow(self, event):
+        compact = event.width < 1050
+        if compact == self.compact:
+            return
+        self.compact = compact
+        self.lower.columnconfigure(1, weight=0 if compact else 1, uniform="" if compact else "settings")
+        self.gp_details.grid_configure(padx=(0, 0) if compact else (0, 8))
+        self.right.grid_configure(row=1 if compact else 0, column=0 if compact else 1,
+                                  pady=(8, 0) if compact else (0, 0))
+
+    def bind_scrolling(self, widget):
+        widget.bind("<MouseWheel>", self.scroll_wheel, add="+")
+        widget.bind("<Button-4>", self.scroll_wheel, add="+")
+        widget.bind("<Button-5>", self.scroll_wheel, add="+")
+        widget.bind("<FocusIn>", self.show_focused, add="+")
+        for child in widget.winfo_children():
+            self.bind_scrolling(child)
+
+    def scroll_wheel(self, event):
+        if self.canvas.yview() == (0.0, 1.0):
+            return None
+        if event.num == 4:
+            direction = -1
+        elif event.num == 5:
+            direction = 1
+        else:
+            direction = -1 if event.delta > 0 else 1
+        self.canvas.yview_scroll(direction, "units")
+        return "break"
+
+    def show_focused(self, event):
+        widget = event.widget
+        top = self.canvas.canvasy(0)
+        widget_top = top + widget.winfo_rooty() - self.canvas.winfo_rooty()
+        widget_bottom = widget_top + widget.winfo_height()
+        if widget_top < top or widget_bottom > top + self.canvas.winfo_height():
+            target = widget_top if widget_top < top else widget_bottom - self.canvas.winfo_height()
+            bounds = self.canvas.bbox("all")
+            if bounds and bounds[3] > 0:
+                self.canvas.yview_moveto(target / bounds[3])
 
     def automatic_dirty(self):
         if not self.automatic_loaded:

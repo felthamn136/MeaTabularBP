@@ -116,7 +116,8 @@ beside the readings database. Charts retain the selected accessibility colours
 and PDF reports are unchanged. Native operating-system dialogs use the system
 appearance.
 
-In **Settings**, enter systolic lower and upper and diastolic lower and upper
+In **Settings**, scroll down to reach all sections when the window is smaller.
+Enter systolic lower and upper and diastolic lower and upper
 personal range limits in mmHg, then select **Save Ranges**. All four fields
 require positive whole numbers, and each lower value must be no greater than its upper
 value. There are no default ranges; use values agreed with your clinician.
