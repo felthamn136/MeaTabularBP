@@ -213,6 +213,31 @@ class ReadingTests(unittest.TestCase):
                 self.assertEqual(display.call_count, 1)
                 self.assertFalse(database.exists())
 
+    def test_packaged_beta_starts_empty_and_preserves_its_data_on_reopen(self):
+        with tempfile.TemporaryDirectory() as folder:
+            home = Path(folder)
+            old_database = home / "SQLite_UserDate" / "readings.sqlite3"
+            old_legacy = home / "MeaTabularBP" / "readings" / "readings.sqlite3"
+            beta_database = home / "MeaTabula-Beta" / "SQLite_UserDate" / "readings.sqlite3"
+            archive_readings(old_database, [("2026-01-01 10:00:00", 120, 80, 70, 0, 0)])
+            archive_readings(old_legacy, [("2026-01-02 10:00:00", 121, 81, 71, 0, 0)])
+            with (
+                patch("sys.argv", ["bp_test_display.py"]),
+                patch("sys.frozen", True, create=True),
+                patch.dict("os.environ", {"LOCALAPPDATA": str(home)}),
+                patch("bp_test_display.Path.home", return_value=home),
+                patch("bp_test_display.tk.Tk"),
+                patch("bp_test_display.set_application_icon"),
+                patch("bp_test_display.ReadingDisplay"),
+            ):
+                bp_test_display.main()
+                self.assertEqual(load_archive(beta_database), [])
+                archive_readings(beta_database, [("2026-01-03 10:00:00", 122, 82, 72, 0, 0)])
+                bp_test_display.main()
+            self.assertEqual(len(load_archive(beta_database)), 1)
+            self.assertEqual(len(load_archive(old_database)), 1)
+            self.assertEqual(len(load_archive(old_legacy)), 1)
+
     def test_startup_reports_preview_cleanup_failure_without_blocking_app(self):
         with tempfile.TemporaryDirectory() as folder:
             home = Path(folder)
@@ -443,7 +468,7 @@ class ReadingTests(unittest.TestCase):
                 self.assertEqual(len(app.table.get_children()), 0)
                 download.assert_not_called()
                 app.address.set("11:22:33:44:55:66")
-                transfer_tab = next(tab for tab in app.tabs.tabs() if app.tabs.tab(tab, "text") == "Device Settings")
+                transfer_tab = next(tab for tab in app.tabs.tabs() if app.tabs.tab(tab, "text") == "Device Setup")
                 app.tabs.select(transfer_tab)
                 app.download_button.invoke()
                 deadline = time.monotonic() + 5
@@ -1478,7 +1503,7 @@ class ReadingTests(unittest.TestCase):
             self.assertIn("130/85 mmHg", app.selected_details.get())
             self.assertIn("Movement flag: 1", app.selected_details.get())
             self.assertIn("Irregular heartbeat flag: 0", app.selected_details.get())
-            self.assertTrue(any(app.tabs.tab(tab, "text") == "Device Settings" for tab in app.tabs.tabs()))
+            self.assertTrue(any(app.tabs.tab(tab, "text") == "Device Setup" for tab in app.tabs.tabs()))
 
     def test_history_shows_both_and_unrecognized_device_flags(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -1575,7 +1600,7 @@ class ReadingTests(unittest.TestCase):
                 root.update()
                 self.assertEqual(app.sort_dropdown.get(), "Newest first")
                 history = app.tabs.select()
-                transfer = next(tab for tab in app.tabs.tabs() if app.tabs.tab(tab, "text") == "Device Settings")
+                transfer = next(tab for tab in app.tabs.tabs() if app.tabs.tab(tab, "text") == "Device Setup")
                 app.tabs.select(transfer)
                 root.update()
                 self.assertEqual(app.tabs.select(), history)

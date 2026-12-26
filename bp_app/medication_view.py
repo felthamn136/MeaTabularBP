@@ -23,6 +23,7 @@ def display_date(value):
 class MedicationDialog(tk.Toplevel):
     def __init__(self, owner, previous=None):
         super().__init__(owner.winfo_toplevel())
+        self.withdraw()
         self.owner = owner
         self.previous = previous
         self.title("Edit medication" if previous else "Add medication")
@@ -93,6 +94,7 @@ class MedicationDialog(tk.Toplevel):
 class EventDialog(tk.Toplevel):
     def __init__(self, owner, previous=None):
         super().__init__(owner.winfo_toplevel())
+        self.withdraw()
         self.owner = owner
         self.previous = previous
         self.title("Edit medication event" if previous else "Record medication event")

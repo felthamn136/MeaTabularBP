@@ -15,8 +15,10 @@ import tkinter as tk
 from tkinter import filedialog, font, messagebox, ttk
 from typing import Optional, Tuple
 
+from PIL import Image, ImageDraw, ImageTk
+
 from .dashboard import DEFAULT_LINE_STYLE, Dashboard, WrappingFrame
-from .appearance import Appearance, apply_current_appearance, load_dark_mode, save_dark_mode
+from .appearance import DARK_TEXT, Appearance, apply_current_appearance, center_window, load_dark_mode, save_dark_mode
 from .csv_import_view import CSVImportDialog
 from .date_picker import DatePicker, format_custom_date
 from .device_connection import (
@@ -46,6 +48,9 @@ PERIOD_OPTIONS = (*PERIOD_DAYS, "Custom", "All Readings")
 DASHBOARD_PERIOD_OPTIONS = ("24 Hrs", "7 Days", "30 Days", "Custom")
 SORT_OPTIONS = ("Newest first", "Oldest first")
 TRANSFER_PROGRESS = object()
+APP_VERSION = (Path(__file__).parent / "assets" / "app_version.txt").read_text(encoding="ascii").strip()
+if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[0-9A-Za-z.-]+)?", APP_VERSION):
+    raise ValueError("The application version file is invalid.")
 
 
 def parse_custom_date(value):
@@ -81,18 +86,60 @@ def create_calendar_icon(root, color):
     return image
 
 
-def center_window(window, parent):
-    apply_current_appearance(window)
-    parent.update_idletasks()
-    window.update_idletasks()
-    x = parent.winfo_rootx() + (parent.winfo_width() - window.winfo_reqwidth()) // 2
-    y = parent.winfo_rooty() + (parent.winfo_height() - window.winfo_reqheight()) // 2
-    window.geometry(f"{x:+d}{y:+d}")
-    window.deiconify()
-    window.update_idletasks()
-    x += round(parent.winfo_rootx() + parent.winfo_width() / 2 - window.winfo_rootx() - window.winfo_width() / 2)
-    y += round(parent.winfo_rooty() + parent.winfo_height() / 2 - window.winfo_rooty() - window.winfo_height() / 2)
-    window.geometry(f"{x:+d}{y:+d}")
+def create_navigation_icon(root, name, color):
+    scale = 3
+    image = Image.new("RGBA", (18 * scale, 18 * scale), (0, 0, 0, 0))
+    draw = ImageDraw.Draw(image)
+
+    def coords(values):
+        return tuple(value * scale for value in values)
+
+    def line(values, width=1.5):
+        draw.line(coords(values), fill=color, width=round(width * scale), joint="curve")
+
+    if name == "dashboard":
+        for rectangle in ((1, 1, 7, 10), (10, 1, 16, 6), (1, 13, 7, 16), (10, 9, 16, 16)):
+            draw.rounded_rectangle(coords(rectangle), radius=scale, fill=color)
+    elif name == "history":
+        draw.rounded_rectangle(coords((3, 1, 15, 17)), radius=2 * scale, outline=color, width=scale)
+        for y in (5, 9, 13):
+            line((6, y, 12, y))
+    elif name == "sessions":
+        draw.rounded_rectangle(coords((2, 3, 16, 16)), radius=2 * scale, outline=color, width=scale)
+        line((2, 7, 16, 7))
+        line((6, 1, 6, 5))
+        line((12, 1, 12, 5))
+        for x in (6, 11):
+            draw.ellipse(coords((x, 10, x + 2, 12)), fill=color)
+    elif name == "statistics":
+        line((2, 2, 2, 16, 17, 16))
+        for rectangle in ((5, 11, 7, 14), (9, 7, 11, 14), (13, 3, 15, 14)):
+            draw.rectangle(coords(rectangle), fill=color)
+    elif name == "medication":
+        draw.line(coords((5, 13, 13, 5)), fill=color, width=6 * scale)
+        draw.ellipse(coords((2, 10, 8, 16)), fill=color)
+        draw.ellipse(coords((10, 2, 16, 8)), fill=color)
+        draw.line(coords((7, 7, 11, 11)), fill=(0, 0, 0, 0), width=scale)
+    elif name == "settings":
+        draw.ellipse(coords((4, 4, 14, 14)), outline=color, width=2 * scale)
+        for segment in ((9, 1, 9, 4), (9, 14, 9, 17), (1, 9, 4, 9), (14, 9, 17, 9),
+                        (3, 3, 5, 5), (13, 13, 15, 15), (3, 15, 5, 13), (13, 5, 15, 3)):
+            line(segment, width=2)
+    elif name == "device":
+        line((9, 1, 9, 17, 14, 13, 4, 5), width=1.5)
+        line((4, 13, 14, 5, 9, 1), width=1.5)
+    elif name == "help":
+        draw.ellipse(coords((1, 1, 17, 17)), outline=color, width=scale)
+        draw.arc(coords((5.5, 4, 12.5, 11)), start=190, end=45, fill=color, width=round(1.5 * scale))
+        line((11.5, 9, 9, 11, 9, 12), width=1.5)
+        draw.ellipse(coords((8.2, 13.5, 9.8, 15.1)), fill=color)
+    elif name == "about":
+        draw.ellipse(coords((1, 1, 17, 17)), outline=color, width=scale)
+        draw.ellipse(coords((8, 4, 10, 6)), fill=color)
+        line((9, 8, 9, 13), width=1.5)
+    else:
+        raise ValueError(f"Unknown tab icon: {name}")
+    return ImageTk.PhotoImage(image.resize((18, 18), Image.Resampling.LANCZOS), master=root)
 
 
 def describe_transfer_error(error, stage):
@@ -113,20 +160,20 @@ def describe_transfer_error(error, stage):
         )
     if isinstance(error, FileNotFoundError):
         return (
-            "A file needed for synchronisation could not be found. Check the Omblepy folder in Device Settings, "
+            "A file needed for synchronisation could not be found. Check the Omblepy folder in Device Setup, "
             "then try again."
         )
     if isinstance(error, (csv.Error, UnicodeError, ValueError)):
         return "The transferred data could not be read. Please try synchronising again and check the technical details."
     details = str(error).lower()
     if "not a valid mac address or uuid" in details:
-        return "The monitor's Bluetooth address is not valid. Check the address in Device Settings and try again."
+        return "The monitor's Bluetooth address is not valid. Check the address in Device Setup and try again."
     if "modulenotfounderror" in details or "importerror" in details:
         return "A component needed for synchronisation could not be loaded. Check the Omblepy setup and dependencies."
     if "bleakdevicenotfounderror" in details or "not advertising within" in details:
         return (
             "The monitor could not be found. Check that Bluetooth is on, the monitor is nearby and in transfer mode, "
-            "and its address in Device Settings is correct."
+            "and its address in Device Setup is correct."
         )
     return (
         "The monitor could not be synchronised. Check that it is paired, nearby and in transfer mode, "
@@ -239,7 +286,7 @@ class SyncDialog(tk.Toplevel):
             text="1. Make sure your monitor is paired with this computer.\n"
                  "2. Put the monitor in its Bluetooth transfer mode.\n"
                  "3. Select Start synchronisation and wait for it to finish.\n\n"
-                 "To change the Bluetooth address or Omblepy folder, use Device Settings.",
+                 "To change the Bluetooth address or Omblepy folder, use Device Setup.",
             justify="left", wraplength=430,
         ).pack(anchor="w")
         self.progress = ttk.Progressbar(content, mode="determinate", maximum=4, length=430)
@@ -370,7 +417,12 @@ class ReadingDisplay:
             create_calendar_icon(root, "#315d8a"),
             create_calendar_icon(root, "#999999"),
         )
-        root.bind("<Destroy>", self.release_calendar_icons, add="+")
+        self.tab_icons = {}
+        self.help_icons = (
+            create_navigation_icon(root, "help", "#315d8a"),
+            create_navigation_icon(root, "help", DARK_TEXT),
+        )
+        root.bind("<Destroy>", self.release_icons, add="+")
         root.title("MeaTabularBP")
         root.geometry("1280x720")
         root.protocol("WM_DELETE_WINDOW", self.close)
@@ -379,7 +431,10 @@ class ReadingDisplay:
         toolbar.pack(fill="x", padx=10, pady=(8, 0))
         self.brand_title = ttk.Label(toolbar, text="Mea Tabula", style="DashboardBrand.TLabel")
         self.brand_title.pack(side="left")
-        self.help_button = ttk.Button(toolbar, text="Help", command=self.open_help, style="Dashboard.TButton")
+        self.help_button = ttk.Button(
+            toolbar, text="Help", image=self.help_icons[self.appearance.dark], compound="image",
+            command=self.open_help, style="Dashboard.TButton",
+        )
         self.help_button.pack(side="right")
         self.tabs = ttk.Notebook(root, style="App.TNotebook")
         self.tabs.pack(fill="both", expand=True, padx=10, pady=(4, 0))
@@ -391,28 +446,31 @@ class ReadingDisplay:
             self.open_sync, lambda: self.tabs.select(self.statistics), self.open_report, self.open_manual_entry,
             self.open_csv_import, self.open_assessment, self.open_monitoring_protocol,
         )
-        self.tabs.add(self.dashboard, text="Dashboard")
+        self.add_icon_tab(self.dashboard, "Dashboard", "dashboard")
         history = ttk.Frame(self.tabs, padding=8, style="Dashboard.TFrame")
-        self.tabs.add(history, text="Measurement History")
+        self.add_icon_tab(history, "Measurement History", "history")
         self.measurement_sessions = MeasurementSessions(
             self.tabs, self.database, self.open_calendar, parse_custom_date, self.calendar_icons,
             self.dashboard.brand_image,
         )
-        self.tabs.add(self.measurement_sessions, text="Measurement Sessions")
+        self.add_icon_tab(self.measurement_sessions, "Measurement Sessions", "sessions")
         self.statistics = MeasurementStatistics(
             self.tabs, self.load_statistics_measurements, self.dashboard.brand_image,
         )
-        self.tabs.add(self.statistics, text="Statistics")
+        self.add_icon_tab(self.statistics, "Statistics", "statistics")
         self.medication_register = MedicationRegister(
             self.tabs, self.database, parse_custom_date, center_window, self.dashboard.brand_image,
         )
-        self.tabs.add(self.medication_register, text="Medication Register")
+        self.add_icon_tab(self.medication_register, "Medication Register", "medication")
         self.settings = Settings(
             self.tabs, self.database, self.appearance.dark, self.change_appearance, self.dashboard.brand_image,
         )
-        self.tabs.add(self.settings, text="Settings")
+        self.add_icon_tab(self.settings, "Settings", "settings")
         transfer = ttk.Frame(self.tabs, padding=8, style="Dashboard.TFrame")
-        self.tabs.add(transfer, text="Device Settings")
+        self.add_icon_tab(transfer, "Device Setup", "device")
+        self.about = ttk.Frame(self.tabs, padding=8, style="Dashboard.TFrame")
+        self.add_icon_tab(self.about, "About", "about")
+        self.build_about()
         self.tabs.select(self.dashboard)
         self.history_tab = str(history)
         self.active_tab = str(self.dashboard)
@@ -447,7 +505,8 @@ class ReadingDisplay:
         self.from_entry.pack(side="left", padx=(0, 5))
         self.from_calendar_button = ttk.Button(
             from_group, text="Choose From date", image=(self.calendar_icons[0], "disabled", self.calendar_icons[1]),
-            compound="image", width=3, state="disabled", command=lambda: self.open_calendar(self.from_date),
+            compound="image", width=3, state="disabled",
+            command=lambda: self.open_calendar(self.from_date, self.from_calendar_button),
         )
         self.from_calendar_button.pack(side="left")
         self.history_custom_dates.add(from_group)
@@ -457,7 +516,8 @@ class ReadingDisplay:
         self.to_entry.pack(side="left", padx=(0, 5))
         self.to_calendar_button = ttk.Button(
             to_group, text="Choose To date", image=(self.calendar_icons[0], "disabled", self.calendar_icons[1]),
-            compound="image", width=3, state="disabled", command=lambda: self.open_calendar(self.to_date),
+            compound="image", width=3, state="disabled",
+            command=lambda: self.open_calendar(self.to_date, self.to_calendar_button),
         )
         self.to_calendar_button.pack(side="left")
         self.history_custom_dates.add(to_group)
@@ -598,17 +658,76 @@ class ReadingDisplay:
             self.status.set("Could not load the readings database.")
             self.dashboard.summary_text.set("Could not load readings. Reopen Dashboard to retry.")
             self.dashboard.target_status.set("Personal ranges unavailable; reopen Dashboard to retry.")
-            messagebox.showerror("Could not load readings", str(exc))
+            messagebox.showerror("Could not load readings", str(exc), parent=self.root)
         else:
             self.status.set(f"Showing {shown} of {len(rows)} saved readings. Activate the monitor when ready.")
             self.dashboard.refresh()
 
-    def release_calendar_icons(self, event):
+    def add_icon_tab(self, frame, text, name):
+        icons = (
+            create_navigation_icon(self.root, name, "#315d8a"), create_navigation_icon(self.root, name, DARK_TEXT),
+        )
+        self.tab_icons[str(frame)] = icons
+        self.tabs.add(frame, text=text, image=icons[self.appearance.dark], compound="left")
+
+    def build_about(self):
+        card = ttk.Frame(self.about, padding=20, style="DashboardCard.TFrame", relief="solid", borderwidth=1)
+        card.pack(fill="x")
+        header = ttk.Frame(card, style="DashboardCard.TFrame")
+        header.pack(fill="x", pady=(0, 14))
+        self.about_icon = ttk.Label(
+            header, image=self.tab_icons[str(self.about)][self.appearance.dark], style="DashboardCard.TLabel",
+        )
+        self.about_icon.pack(side="left", anchor="n", padx=(0, 12))
+        heading = ttk.Frame(header, style="DashboardCard.TFrame")
+        heading.pack(side="left", fill="x", expand=True)
+        ttk.Label(heading, text="About Mea Tabula", style="DashboardCard.TLabel",
+                  font=("TkDefaultFont", 14, "bold")).pack(anchor="w")
+        ttk.Label(heading, text="Application information", style="DashboardMuted.TLabel").pack(anchor="w")
+        ttk.Separator(card).pack(fill="x", pady=(0, 14))
+
+        def section(title, text, *, bold=False):
+            ttk.Label(card, text=title, style="DashboardMuted.TLabel").pack(anchor="w")
+            options = {"font": ("TkDefaultFont", 11, "bold")} if bold else {}
+            label = ttk.Label(card, text=text, style="DashboardCard.TLabel", justify="left", **options)
+            label.pack(anchor="w", fill="x", pady=(3, 12))
+            return label
+
+        section("APPLICATION", "Mea Tabula", bold=True)
+        description = ttk.Label(
+            card, text="Mea Tabula helps you record, store and report your home blood pressure readings "
+                       "in one easy-to-use application.",
+            style="DashboardCard.TLabel", justify="left",
+        )
+        description.pack(anchor="w", fill="x", pady=(0, 16))
+        section("VERSION", APP_VERSION)
+        credit = section("DESIGN AND DEVELOPMENT", "Designed by Neil Feltham and developed with AI assistance.")
+        disclaimer = ttk.Label(
+            card, text="For record keeping and information only; not a substitute for professional medical advice.",
+            style="DashboardMuted.TLabel", justify="left",
+        )
+        disclaimer.pack(anchor="w", fill="x")
+
+        def wrap_text(event):
+            for label in (description, credit, disclaimer):
+                label.configure(wraplength=max(1, event.width - 42))
+
+        card.bind("<Configure>", wrap_text, add="+")
+
+    def update_navigation_icons(self, dark):
+        for tab, icons in self.tab_icons.items():
+            self.tabs.tab(tab, image=icons[dark])
+        self.help_button.configure(image=self.help_icons[dark])
+        self.about_icon.configure(image=self.tab_icons[str(self.about)][dark])
+
+    def release_icons(self, event):
         if event.widget is self.root:
             del self.calendar_icons
+            del self.tab_icons
+            del self.help_icons
 
     def choose_folder(self):
-        folder = filedialog.askdirectory(title="Select the folder containing omblepy.py")
+        folder = filedialog.askdirectory(parent=self.root, title="Select the folder containing omblepy.py")
         if folder:
             self.folder.set(folder)
 
@@ -660,7 +779,7 @@ class ReadingDisplay:
             return
         if requested != "All Readings" and requested not in PERIOD_DAYS:
             self.range_dropdown.set(self.selected_range)
-            messagebox.showerror("Invalid date range", f"Unrecognized measurement range: {requested}")
+            messagebox.showerror("Invalid date range", f"Unrecognized measurement range: {requested}", parent=self.root)
             return
         previous = self.selected_range
         self.selected_range = requested
@@ -690,6 +809,8 @@ class ReadingDisplay:
             parent, self.database, parse_custom_date, center_window, self.calendar_icons,
             self.dashboard.palette_name, DEFAULT_LINE_STYLE, self.dashboard.active_display_mode,
             assessment,
+            daily_averages=self.dashboard.show_daily_averages.get(),
+            show_ranges=self.dashboard.show_target_bands.get(),
         )
         if parent is not self.root:
             report = self.report_dialog
@@ -718,9 +839,11 @@ class ReadingDisplay:
         selected = variable.get()
         try:
             self.appearance.apply(selected)
+            self.update_navigation_icons(selected)
             save_dark_mode(self.appearance_path, selected)
         except (OSError, tk.TclError) as exc:
             self.appearance.apply(previous)
+            self.update_navigation_icons(previous)
             variable.set(previous)
             messagebox.showerror("Could not save appearance", str(exc), parent=self.root)
 
@@ -756,7 +879,7 @@ class ReadingDisplay:
             self.refresh_history()
         self.dashboard.refresh()
 
-    def open_calendar(self, variable):
+    def open_calendar(self, variable, anchor):
         text = variable.get().strip()
         try:
             initial = parse_custom_date(text) if text else date.today()
@@ -764,7 +887,7 @@ class ReadingDisplay:
             messagebox.showerror("Invalid date", str(exc), parent=self.root)
             return
         self.date_picker = DatePicker(
-            self.root, initial, lambda selected: variable.set(format_custom_date(selected))
+            self.root, initial, lambda selected: variable.set(format_custom_date(selected)), anchor,
         )
 
     def apply_custom_range(self):
@@ -788,7 +911,7 @@ class ReadingDisplay:
         requested = self.sort_dropdown.get()
         if requested not in SORT_OPTIONS:
             self.sort_dropdown.set(self.selected_sort)
-            messagebox.showerror("Invalid sort order", f"Unrecognized sort order: {requested}")
+            messagebox.showerror("Invalid sort order", f"Unrecognized sort order: {requested}", parent=self.root)
             return
         previous = self.selected_sort
         self.selected_sort = requested
@@ -804,7 +927,7 @@ class ReadingDisplay:
             shown = self.show_rows(rows)
         except (OSError, sqlite3.Error, ValueError) as exc:
             self.status.set("Could not load the readings database.")
-            messagebox.showerror("Could not load readings", str(exc))
+            messagebox.showerror("Could not load readings", str(exc), parent=self.root)
             return False
         if not self.busy:
             self.status.set(f"Showing {shown} of {len(rows)} saved readings.")
@@ -1155,7 +1278,7 @@ class ReadingDisplay:
         address = self.address.get().strip()
         if not folder_text or not address:
             self.show_sync_error(
-                "The Omblepy folder or Bluetooth address is missing. Add them in Device Settings, then try again.",
+                "The Omblepy folder or Bluetooth address is missing. Add them in Device Setup, then try again.",
                 ValueError("The Omblepy folder and Bluetooth address are required."), "configuration",
             )
             return
@@ -1169,7 +1292,7 @@ class ReadingDisplay:
             selection = validate_device_selection(DeviceSelection(model, address, name))
         except ValueError as exc:
             self.show_sync_error(
-                "Check the monitor model and Bluetooth address in Device Settings, then try again.",
+                "Check the monitor model and Bluetooth address in Device Setup, then try again.",
                 exc, "configuration",
             )
             return
@@ -1177,7 +1300,7 @@ class ReadingDisplay:
             folder = Path(folder_text).expanduser().resolve()
         except (OSError, RuntimeError, ValueError) as exc:
             self.show_sync_error(
-                "The Omblepy folder could not be opened. Check the folder in Device Settings, then try again.",
+                "The Omblepy folder could not be opened. Check the folder in Device Setup, then try again.",
                 exc, "configuration",
             )
             return

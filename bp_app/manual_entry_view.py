@@ -85,7 +85,6 @@ class ManualEntryDialog(tk.Toplevel):
             ttk.Button(
                 self.entries, text="Choose measurement date",
                 image=(self.calendar_icons[0], "disabled", self.calendar_icons[1]), compound="image", width=3,
-                command=lambda: self.open_calendar(values[0]),
             ),
             ttk.Entry(self.entries, textvariable=values[1], width=13),
             ttk.Entry(self.entries, textvariable=values[2], width=12),
@@ -93,6 +92,7 @@ class ManualEntryDialog(tk.Toplevel):
             ttk.Entry(self.entries, textvariable=values[4], width=10),
             ttk.Button(self.entries, text="Remove", command=lambda: self.remove_row(row)),
         ]
+        row.widgets[1].configure(command=lambda: self.open_calendar(values[0], row.widgets[1]))
         self.rows.append(row)
         self.layout_rows()
         self.entries.update_idletasks()
@@ -117,13 +117,13 @@ class ManualEntryDialog(tk.Toplevel):
         else:
             self.layout_rows()
 
-    def open_calendar(self, variable):
+    def open_calendar(self, variable, anchor):
         try:
             initial = self.parse_date(variable.get()) if variable.get().strip() else date.today()
         except ValueError as exc:
             messagebox.showerror("Invalid date", str(exc), parent=self)
             return
-        picker = DatePicker(self, initial, lambda selected: variable.set(format_custom_date(selected)))
+        picker = DatePicker(self, initial, lambda selected: variable.set(format_custom_date(selected)), anchor)
         picker.window.bind(
             "<Destroy>",
             lambda event: self.grab_set() if event.widget is picker.window and self.winfo_exists() else None,

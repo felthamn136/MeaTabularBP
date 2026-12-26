@@ -8,8 +8,9 @@ from reportlab.pdfbase import pdfmetrics
 from reportlab.platypus import Flowable
 
 from .chart_data import build_chart_data, daily_average_data
-from .dashboard import CHART_DISPLAY_MODES, CHART_PALETTES, draw_charts
+from .dashboard import CHART_DISPLAY_MODES, CHART_PALETTES, DASHBOARD_NORMAL_PALETTE, draw_dashboard_chart
 from .manual_entry import database_timestamp
+from .statistics_chart import StatisticsChartRenderer
 
 
 class PDFChartCanvas:
@@ -21,12 +22,21 @@ class PDFChartCanvas:
         self.font_size = font_size
         self.tk = self
         self.next_id = 0
+        self.bounds = {}
+        self.pending_text = {}
 
-    def call(self, _command, action, _font, value):
+    def font_details(self, specification):
+        if isinstance(specification, (tuple, list)) and len(specification) >= 2:
+            font = self.font + "Bold" if "bold" in specification[2:] else self.font
+            return font, abs(int(specification[1]))
+        return self.font, self.font_size
+
+    def call(self, _command, action, font, value):
+        font_name, font_size = self.font_details(font)
         if action == "measure":
-            return round(pdfmetrics.stringWidth(value, self.font, self.font_size))
+            return round(pdfmetrics.stringWidth(value, font_name, font_size))
         if action == "metrics" and value == "-linespace":
-            ascent, descent = pdfmetrics.getAscentDescent(self.font, self.font_size)
+            ascent, descent = pdfmetrics.getAscentDescent(font_name, font_size)
             return math.ceil(ascent - descent)
         raise ValueError("Unsupported chart font measurement.")
 
@@ -34,8 +44,16 @@ class PDFChartCanvas:
         self.canvas.setFillColor(colors.toColor(background))
         self.canvas.rect(0, 0, self.width, self.height, stroke=0, fill=1)
 
-    def delete(self, _tag):
-        pass
+    def delete(self, tag):
+        if tag == "all":
+            self.bounds.clear()
+            self.pending_text.clear()
+        elif isinstance(tag, int):
+            self.bounds.pop(tag, None)
+            self.pending_text.pop(tag, None)
+
+    def bbox(self, item):
+        return self.bounds[item]
 
     def item_id(self):
         self.next_id += 1
@@ -61,6 +79,22 @@ class PDFChartCanvas:
             for x, y in points[1:]:
                 path.lineTo(x, self.height - y)
         canvas.drawPath(path)
+        if options.get("arrow") == "last" and len(points) > 1:
+            x1, y1 = points[-2]
+            x2, y2 = points[-1]
+            distance = math.hypot(x2 - x1, y2 - y1)
+            if distance:
+                dx, dy = (x2 - x1) / distance, (y2 - y1) / distance
+                length, _, half_width = options.get("arrowshape", (8, 10, 4))
+                arrow = canvas.beginPath()
+                arrow.moveTo(x2, self.height - y2)
+                arrow.lineTo(x2 - length * dx + half_width * dy,
+                             self.height - (y2 - length * dy - half_width * dx))
+                arrow.lineTo(x2 - length * dx - half_width * dy,
+                             self.height - (y2 - length * dy + half_width * dx))
+                arrow.close()
+                canvas.setFillColor(colors.toColor(options.get("fill", "black")))
+                canvas.drawPath(arrow, stroke=0, fill=1)
         canvas.restoreState()
         return self.item_id()
 
@@ -72,6 +106,7 @@ class PDFChartCanvas:
             canvas.setFillColor(colors.toColor(fill))
         if outline:
             canvas.setStrokeColor(colors.toColor(outline))
+            canvas.setLineWidth(options.get("width", 1))
         canvas.rect(x1, self.height - y2, x2 - x1, y2 - y1, stroke=int(bool(outline)), fill=int(bool(fill)))
         canvas.restoreState()
         return self.item_id()
@@ -84,25 +119,49 @@ class PDFChartCanvas:
             canvas.setFillColor(colors.toColor(fill))
         if outline:
             canvas.setStrokeColor(colors.toColor(outline))
+            canvas.setLineWidth(options.get("width", 1))
         canvas.ellipse(x1, self.height - y2, x2, self.height - y1, stroke=int(bool(outline)), fill=int(bool(fill)))
         canvas.restoreState()
         return self.item_id()
 
     def create_text(self, x, y, **options):
-        canvas = self.canvas
-        text = options.get("text", "")
+        text = str(options.get("text", ""))
         anchor = options.get("anchor", "center")
-        width = pdfmetrics.stringWidth(text, self.font, self.font_size)
+        font, font_size = self.font_details(options.get("font"))
+        lines = text.split("\n")
+        widths = [pdfmetrics.stringWidth(line, font, font_size) for line in lines]
+        width = max(widths, default=0)
+        line_height = font_size * 1.2
+        height = line_height * len(lines)
+        horizontal = -width if anchor.endswith("e") else 0 if anchor.endswith("w") else -width / 2
+        top = 0 if anchor.startswith("n") else height if anchor.startswith("s") else height / 2
+        item = self.item_id()
+        self.bounds[item] = (x + horizontal, y - top, x + horizontal + width, y - top + height)
+        if "zone-label" in options.get("tags", ()):
+            self.pending_text[item] = (x, y, options)
+            return item
+        self.paint_text(x, y, options, font, font_size, lines, widths, width, horizontal, top, line_height)
+        return item
+
+    def paint_text(self, x, y, options, font, font_size, lines, widths, width, horizontal, top, line_height):
+        canvas = self.canvas
         canvas.saveState()
-        canvas.setFont(self.font, self.font_size)
+        canvas.setFont(font, font_size)
         canvas.setFillColor(colors.toColor(options.get("fill", "black")))
         canvas.translate(x, self.height - y)
         canvas.rotate(options.get("angle", 0))
-        horizontal = -width if anchor.endswith("e") else 0 if anchor.endswith("w") else -width / 2
-        vertical = -self.font_size if anchor.startswith("n") else -self.font_size * 0.35
-        canvas.drawString(horizontal, vertical, text)
+        justify = options.get("justify", "left")
+        for index, (line, line_width) in enumerate(zip(lines, widths)):
+            offset = 0 if justify == "left" else width - line_width if justify == "right" else (width - line_width) / 2
+            canvas.drawString(horizontal + offset, top - font_size - index * line_height, line)
         canvas.restoreState()
-        return self.item_id()
+
+    def flush_text(self):
+        pending = tuple(self.pending_text.values())
+        self.pending_text.clear()
+        for x, y, options in pending:
+            options = {**options, "tags": ()}
+            self.create_text(x, y, **options)
 
 
 def report_chart_data(data, *, daily_averages=False):
@@ -124,13 +183,11 @@ def report_chart_data(data, *, daily_averages=False):
 
 
 class ReadingChart(Flowable):
-    def __init__(self, data, pulse=False, font="ReportArial", font_size=9, *, daily_averages=False):
+    def __init__(self, data, font="ReportArial", font_size=9):
         super().__init__()
         self.data = data
-        self.pulse = pulse
         self.font = font
         self.font_size = font_size
-        self.daily_averages = daily_averages
         self.width = landscape(A4)[0] - 108
         self.height = 420
 
@@ -139,11 +196,43 @@ class ReadingChart(Flowable):
         session = CHART_DISPLAY_MODES[options.chart_display]
         empty = f"No readings assigned to {session} sessions in this range" if session else "No readings in this range"
         adapter = PDFChartCanvas(self.canv, self.width, self.height, self.font, self.font_size)
-        draw_charts(
-            adapter, self.width, self.height, report_chart_data(self.data, daily_averages=self.daily_averages),
-            CHART_PALETTES[options.palette],
+        palette = DASHBOARD_NORMAL_PALETTE if options.palette == "Normal Vision" else CHART_PALETTES[options.palette]
+        draw_dashboard_chart(
+            adapter, self.width, self.height, report_chart_data(self.data, daily_averages=options.daily_averages),
+            palette,
             options.palette in ("Protanopia", "Deuteranopia", "Tritanopia"), options.palette == "Dyslexia",
-            "Straight Lines (Raw)" if self.daily_averages else options.line_style,
-            self.data.targets, empty, "pulse" if self.pulse else "pressure",
-            compact_legend=True, date_only_axis=self.daily_averages,
+            self.data.targets if options.show_ranges else None, empty,
         )
+
+
+class PDFStatisticsCanvas(PDFChartCanvas, StatisticsChartRenderer):
+    def __init__(self, canvas, width, height, font, font_size, readings):
+        super().__init__(canvas, width, height, font, font_size)
+        self.readings = readings
+
+    def winfo_width(self):
+        return self.width
+
+    def winfo_height(self):
+        return self.height
+
+
+class StatisticsSnapshot(Flowable):
+    def __init__(self, readings, font="ReportArial", font_size=9):
+        super().__init__()
+        self.readings = readings
+        self.font = font
+        self.font_size = font_size
+        self.width = A4[0] - 108
+        self.height = 330
+
+    def draw(self):
+        adapter = PDFStatisticsCanvas(self.canv, self.width, self.height, self.font, self.font_size, self.readings)
+        adapter.redraw()
+        if adapter.axes is None:
+            adapter.create_text(
+                self.width / 2, self.height / 2,
+                text="Snapshot cannot be displayed at this scale. See the reading table.",
+                fill="#203550",
+            )
+        adapter.flush_text()

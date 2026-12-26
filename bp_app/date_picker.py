@@ -5,7 +5,7 @@ from datetime import date
 import tkinter as tk
 from tkinter import messagebox, ttk
 
-from .appearance import apply_current_appearance
+from .appearance import apply_popup_appearance
 
 
 def format_custom_date(value):
@@ -13,11 +13,12 @@ def format_custom_date(value):
 
 
 class DatePicker:
-    def __init__(self, parent, initial, on_select):
+    def __init__(self, parent, initial, on_select, anchor):
         self.on_select = on_select
         self.year = initial.year
         self.month = initial.month
         self.window = tk.Toplevel(parent)
+        self.window.withdraw()
         self.window.title("Select date")
         self.window.transient(parent)
         self.window.resizable(False, False)
@@ -49,8 +50,31 @@ class DatePicker:
         self.show_month()
         self.cancel_button = ttk.Button(self.window, text="Cancel", command=self.window.destroy)
         self.cancel_button.pack(pady=(0, 8))
-        apply_current_appearance(self.window)
+        apply_popup_appearance(self.window)
+        self.position_window(anchor)
         self.window.grab_set()
+
+    def position_window(self, anchor):
+        anchor.update_idletasks()
+        self.window.update_idletasks()
+        x = anchor.winfo_rootx() - 12
+        y = anchor.winfo_rooty() + anchor.winfo_height()
+        self.window.geometry(f"+{x}+{y}")
+        self.window.deiconify()
+        self.window.update_idletasks()
+
+        left, top = anchor.winfo_vrootx(), anchor.winfo_vrooty()
+        right = left + anchor.winfo_vrootwidth()
+        bottom = top + anchor.winfo_vrootheight()
+        if left <= anchor.winfo_rootx() < right and top <= anchor.winfo_rooty() < bottom:
+            border = max(0, self.window.winfo_rootx() - self.window.winfo_x())
+            title_height = max(0, self.window.winfo_rooty() - self.window.winfo_y())
+            width = self.window.winfo_width() + 2 * border
+            height = self.window.winfo_height() + title_height + border
+            x = max(left, min(x, right - width))
+            if y + height > bottom:
+                y = max(top, anchor.winfo_rooty() - height)
+            self.window.geometry(f"+{x}+{y}")
 
     def show_month(self, _event=None):
         try:

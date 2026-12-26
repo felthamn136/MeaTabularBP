@@ -119,3 +119,17 @@ class InstallerBackupTests(unittest.TestCase):
         ):
             self.assertEqual(main(), 1)
         self.assertIn("disk full", error_file.read_text(encoding="utf-8"))
+
+    def test_command_uses_isolated_beta_paths(self):
+        error_file = self.home / "error.txt"
+        with (
+            patch("sys.argv", ["installer_backup", "--error-file", str(error_file)]),
+            patch("tools.installer_backup.Path.home", return_value=self.home),
+            patch.dict("os.environ", {"LOCALAPPDATA": str(self.home)}),
+            patch("tools.installer_backup.backup_before_install") as backup,
+        ):
+            self.assertEqual(main(), 0)
+        backup.assert_called_once_with(
+            self.home / "MeaTabula-Beta",
+            self.home / "MeaTabularBP-Beta" / "readings",
+        )

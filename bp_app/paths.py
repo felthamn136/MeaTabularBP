@@ -8,6 +8,14 @@ from contextlib import closing
 from .schema import CURRENT_READING_COLUMNS, READING_COLUMNS, database_available, validate_current_database
 
 
+def user_data_locations(home, local_appdata, *, beta=False):
+    database_home = home / "MeaTabula-Beta" if beta else home
+    app_folder = "MeaTabularBP-Beta" if beta else "MeaTabularBP"
+    fallback = ".mea-tabular-bp-beta" if beta else ".mea-tabular-bp"
+    data_root = (local_appdata / app_folder if local_appdata else home / fallback) / "readings"
+    return database_home, data_root
+
+
 def verify_database(connection):
     if connection.execute("PRAGMA integrity_check").fetchone()[0] != "ok":
         raise sqlite3.DatabaseError("SQLite integrity check failed during relocation.")

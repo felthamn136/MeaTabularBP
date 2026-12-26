@@ -75,7 +75,7 @@ class MeasurementSessions(ttk.Frame):
         self.date_entry.pack(side="left", padx=(5, 8))
         self.calendar_button = ttk.Button(
             date_group, text="Choose session date", image=(calendar_icons[0], "disabled", calendar_icons[1]),
-            compound="image", width=3, command=lambda: open_calendar(self.session_date),
+            compound="image", width=3, command=lambda: open_calendar(self.session_date, self.calendar_button),
         )
         self.calendar_button.pack(side="left")
         controls.add(date_group)

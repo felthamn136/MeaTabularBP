@@ -3,6 +3,7 @@
 import argparse
 import os
 import sqlite3
+import sys
 import uuid
 from pathlib import Path
 import tkinter as tk
@@ -13,7 +14,7 @@ from bp_app.display import ReadingDisplay
 from bp_app.omblepy_adapter import DEVICE_ADDRESS as DEVICE_ADDRESS
 from bp_app.omblepy_adapter import download_readings as download_readings
 from bp_app.omblepy_adapter import load_readings as load_readings
-from bp_app.paths import prepare_database_path
+from bp_app.paths import prepare_database_path, user_data_locations
 from bp_app.preview_files import cleanup_abandoned_previews
 from bp_app.readings import FIELDS as FIELDS
 from bp_app.readings import normalize_reading as normalize_reading
@@ -30,7 +31,10 @@ def new_test_folder(data_root):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     local_appdata = os.environ.get("LOCALAPPDATA")
-    data_root = (Path(local_appdata) / "MeaTabularBP" if local_appdata else Path.home() / ".mea-tabular-bp") / "readings"
+    database_home, data_root = user_data_locations(
+        Path.home(), Path(local_appdata) if local_appdata else None,
+        beta=getattr(sys, "frozen", False),
+    )
     data_folder = new_test_folder(data_root)
     default_folder = Path(__file__).resolve().parent / "omblepy"
     parser.add_argument("--omblepy", type=Path, default=default_folder, help="Folder containing omblepy.py")
@@ -39,7 +43,7 @@ def main():
     root.withdraw()
     set_application_icon(root)
     try:
-        database = prepare_database_path(Path.home(), data_root)
+        database = prepare_database_path(database_home, data_root)
         initialize_database(database)
         validate_current_database(database)
         mark_database_required(database, data_root)

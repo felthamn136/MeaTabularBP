@@ -693,8 +693,8 @@ class Dashboard(ttk.Frame):
             button = ttk.Button(
                 group, text=f"Choose {label} date", image=(calendar_icons[0], "disabled", calendar_icons[1]),
                 compound="image", width=3, state="disabled",
-                command=lambda value=variable: open_calendar(value),
             )
+            button.configure(command=lambda value=variable, anchor=button: open_calendar(value, anchor))
             button.pack(side="left")
             self.date_controls.extend((entry, button))
             self.custom_dates.add(group)

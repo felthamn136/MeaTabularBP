@@ -95,7 +95,7 @@ class SyncDialogTests(unittest.TestCase):
         self.assertFalse(self.database.exists())
 
     def test_scan_select_connect_save_and_reopen(self):
-        transfer = next(tab for tab in self.app.tabs.tabs() if self.app.tabs.tab(tab, "text") == "Device Settings")
+        transfer = next(tab for tab in self.app.tabs.tabs() if self.app.tabs.tab(tab, "text") == "Device Setup")
         self.app.tabs.select(transfer)
         self.root.update()
         found = (
@@ -334,7 +334,7 @@ class SyncDialogTests(unittest.TestCase):
         ):
             dialog = self.open_dialog()
             dialog.start_button.invoke()
-        self.assertIn("Device Settings", self.app.sync_error_dialog.message)
+        self.assertIn("Device Setup", self.app.sync_error_dialog.message)
         self.assertFalse(self.app.busy)
         self.assertFalse(dialog.in_progress)
         download.assert_not_called()
@@ -456,7 +456,7 @@ class SyncDialogTests(unittest.TestCase):
         self.assertEqual((entry["stage"], entry["error_type"]), ("configuration", "ValueError"))
 
     def test_device_transfer_tab_failure_also_opens_centered_error(self):
-        transfer = next(tab for tab in self.app.tabs.tabs() if self.app.tabs.tab(tab, "text") == "Device Settings")
+        transfer = next(tab for tab in self.app.tabs.tabs() if self.app.tabs.tab(tab, "text") == "Device Setup")
         self.app.tabs.select(transfer)
         self.root.update()
         with patch("bp_app.service.download_readings", side_effect=subprocess.TimeoutExpired("worker", 90)):

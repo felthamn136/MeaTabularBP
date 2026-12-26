@@ -16,9 +16,10 @@ from reportlab.platypus import (
     BaseDocTemplate, Flowable, Frame, Image, NextPageTemplate, PageBreak, PageTemplate, Paragraph, Spacer, Table, TableStyle,
 )
 
-from .report_chart import ReadingChart
+from .report_chart import ReadingChart, StatisticsSnapshot
 from .home_assessment import assessment_session_label, assessment_warnings, validate_report_assessment
 from .report_data import ReportData, validate_report_options
+from .statistics_chart import reading_position
 from .targets import validate_targets
 
 
@@ -208,45 +209,73 @@ def build_report_pdf(data: ReportData, destination):
         f"Patient: {patient.name} | Date of birth: {display_date(date.fromisoformat(patient.date_of_birth))} | "
         f"Period: {period}"
     )
-    chart_description = (
-        f"Chart display: {data.options.chart_display} | Line style: {data.options.line_style} | "
-        f"Accessibility: {data.options.palette}"
+    daily = data.options.daily_averages or data.options.chart_period == "30 Days"
+    chart_items = [
+        section("Blood pressure and pulse"),
+        text(chart_context),
+        text(
+            f"Chart display: {data.options.chart_display} | "
+            f"{'Daily averages' if daily else 'Individual readings'} | Accessibility: {data.options.palette} | "
+            f"Personal ranges {'shown' if data.options.show_ranges else 'hidden'}"
+        ),
+    ]
+    if daily:
+        chart_items.append(text(
+            "Calendar-day means of chart-filtered readings, plotted at noon. Day 1 is included; "
+            "these are not session or assessment averages."
+        ))
+    chart_items.append(ReadingChart(data))
+    available_height = landscape(A4)[1] - 88
+    height = sum(
+        item.wrap(landscape(A4)[0] - 108, available_height)[1] + item.getSpaceBefore() + item.getSpaceAfter()
+        for item in chart_items
     )
-    def chart_page(title, pulse=False, daily_averages=False):
-        description = (
-            f"Chart display: {data.options.chart_display} | Daily averages | "
-            f"Accessibility: {data.options.palette}"
-            if daily_averages else chart_description
-        )
-        items = [section(title), text(chart_context), text(description)]
-        if daily_averages:
-            items.append(text(
-                "Calendar-day means of chart-filtered readings, plotted at noon. Day 1 is included; "
-                "these are not session or assessment averages."
-            ))
-        elif data.options.chart_period == "30 Days":
-            description = "Points show daily averages."
-            if data.options.line_style != "Straight Lines (Raw)":
-                description += " Smoothed lines use three-day, reading-weighted moving averages."
-            items.append(text(description))
-        items.append(ReadingChart(data, pulse=pulse, daily_averages=daily_averages))
-        available_height = landscape(A4)[1] - 88
-        height = sum(
-            item.wrap(landscape(A4)[0] - 108, available_height)[1] + item.getSpaceBefore() + item.getSpaceAfter()
-            for item in items
-        )
-        if height > available_height:
-            raise ValueError("Patient details are too long to fit on a chart page. Review them in Settings.")
-        return items
+    if height > available_height:
+        raise ValueError("Patient details are too long to fit on a chart page. Review them in Settings.")
 
     story.extend([
         NextPageTemplate("landscape"), PageBreak(),
-        *chart_page("Blood pressure"), PageBreak(),
-        *chart_page("Pulse", pulse=True),
-        PageBreak(), *chart_page("Blood pressure - daily averages", daily_averages=True),
-        PageBreak(), *chart_page("Pulse - daily averages", pulse=True, daily_averages=True),
+        *chart_items,
         NextPageTemplate("portrait"), PageBreak(),
     ])
+    if data.options.include_statistics:
+        latest = sorted(data.readings, key=lambda reading: reading.timestamp)[-4:]
+        snapshot = tuple((reading.timestamp, reading.systolic, reading.diastolic, reading.pulse) for reading in latest)
+        story.extend([
+            section("Blood pressure statistics snapshot - information only"),
+            text(
+                f"Latest {len(latest)} of {len(data.readings)} individual readings in the report period. "
+                "The Dashboard session filter does not apply. Numbers and arrows run oldest to latest; "
+                "the latest point has a heavier outline."
+            ),
+            StatisticsSnapshot(snapshot),
+        ])
+        if latest:
+            rows = [
+                (str(index), reading.timestamp.strftime("%d/%m/%Y %H:%M:%S"),
+                 f"{reading.systolic} / {reading.diastolic}", reading_position(reading.systolic, reading.diastolic))
+                for index, reading in enumerate(latest, 1)
+            ]
+            story.append(table(("#", "Date and time", "Blood pressure (mmHg)", "Range"), rows,
+                               [width * .08, width * .32, width * .34, width * .26]))
+        else:
+            story.append(text("No measurements in this period."))
+        story.extend([
+            text(
+                "Blood Pressure UK chart: purple = both below 90/60; green = reference; yellow = above reference; "
+                "red = systolic at least 140 or diastolic at least 90. A low value (systolic below 90 or "
+                "diastolic below 60) can appear outside purple."
+            ),
+            text(
+                "The table considers either number and uses the NHS home high threshold of 135/85, which may "
+                "fall in yellow. Low+raised and Low+high indicate mixed values; Check indicates invalid pressure "
+                "values. This is a general visual guide, not a diagnosis; follow personal clinical advice."
+            ),
+            text(
+                "Sources: Blood Pressure UK, What do the numbers mean? "
+                "(bloodpressureuk.org); NHS, High blood pressure (nhs.uk)."
+            ),
+        ])
     if data.options.assessment is not None:
         assessment = data.options.assessment
         average = assessment.average

@@ -16,11 +16,25 @@ Run the display with Python on Windows:
 python .\bp_test_display.py
 ```
 
-The display opens on **Dashboard**. Select **Help** to open the bundled guide
+The display opens on **Dashboard**. Select the question-mark Help button to open the bundled guide
 offline in a separate window that can remain open alongside the application.
-The section selector and page buttons navigate its original pages;
-**Find next page** searches the page text and **Larger page** enlarges the
-display. Scroll to view the full page.
+The section selector and arrow buttons navigate its original pages. Enter a
+word or phrase and select the magnifying glass to find the next matching page;
+the refresh icon reloads the guide. Hover over or focus an icon to see its
+label. Pages automatically fit the Help window and resize with it. Select
+**Larger page** to zoom in. Use the mouse wheel to move vertically and
+Shift+mouse wheel to move horizontally. You can also focus the page and use
+the arrow keys or Page Up and Page Down.
+
+Application dialogs follow the selected appearance and open centred on the
+main window; date picker calendars open beside their calendar buttons, moving
+above them when needed to fit on screen. Help remains a separate window.
+Operating-system file pickers and message boxes use the system's
+appearance and window positioning.
+
+**About** displays the application version, purpose and development credit.
+Application versions use `MAJOR.MINOR.PATCH`, with a `beta` suffix for
+pre-releases; see the [versioning convention](../README.md#versioning).
 
 Open **Measurement History** to see saved
 readings newest first. Use **Sort** to switch between newest and oldest first. Select a row to
@@ -92,7 +106,34 @@ and pulse readings. These descriptive statistics use the active Measurement
 History date range, not the Dashboard chart filter, and reload when the tab
 opens. All Readings includes all stored measurements; custom dates are inclusive.
 An empty range shows dashes. Values are whole numbers, rounded to the nearest
-number with halves away from zero.
+number with halves away from zero. The snapshot plots up to the four most
+recent individual readings in that range, in chronological order. Point numbers
+match the adjacent table; overlapping readings may share a point. The coloured
+areas reproduce the four blocks of the [Blood Pressure UK adult chart](https://www.bloodpressureuk.org/your-blood-pressure/understanding-your-blood-pressure/what-do-the-numbers-mean/):
+red starts at systolic 140 or diastolic 90, yellow at systolic 120 or
+diastolic 80, and the purple block covers readings with both systolic below 90
+and diastolic below 60. The remaining area is green. The axes use the chart's
+40–100 diastolic and 70–190 systolic scale, expanding for outlying readings.
+
+**The chart colours alone do not identify every potentially low reading:** a
+reading with either number low may appear outside the purple block. The adjacent
+table uses the following general adult guide, not personal ranges in Settings,
+and considers either number:
+
+- **Low**: systolic below 90 or diastolic below 60 mmHg.
+- **Reference**: systolic 90 to below 120 and diastolic 60 to below 80 mmHg.
+- **Above ref.**: systolic at least 120 or diastolic at least 80, but neither
+  reaches the home high threshold.
+- **Home high**: systolic at least 135 or diastolic at least 85 mmHg.
+- **Mixed**: one value is low and the other is raised; the table distinguishes
+  **Low+raised** from **Low+high** when the home high threshold is reached.
+  **Check** indicates non-positive pressure values or systolic not greater than
+  diastolic.
+
+The table uses the [NHS home-reading threshold](https://www.nhs.uk/conditions/high-blood-pressure/)
+of 135/85 mmHg, so **Home high** can appear in the yellow chart area.
+One reading is not a diagnosis. Individual circumstances and clinician-agreed
+advice take priority; seek medical advice for concerns or symptoms.
 
 **Import CSV** opens a mapping and preview dialog for comma-separated UTF-8
 CSV files with a header row. Select a date format (DD/MM/YYYY, MM/DD/YYYY or
@@ -156,8 +197,8 @@ provided. Medication information is stored
 locally without application-level encryption; protect the database and backups.
 
 The Dashboard's **Generate GP Report** opens a patient-controlled preview.
-Select the inclusive period and optional medication register, patient-reported
-events (including event notes), observations, and measurement notes. The register reflects
+Select the inclusive period and optional Statistics snapshot, medication register,
+patient-reported events (including event notes), observations, and measurement notes. The register reflects
 currently saved medications, including archived entries; event and measurement
 dates are filtered to the period. Session summaries use only explicitly
 assigned readings within that period. Verify patient and GP details and the
@@ -202,22 +243,25 @@ period by a day if an overnight reading falls after the assessment end date.
 If readings or sessions change before preview, reload and review the assessment.
 Closing the assessment discards its selection; a saved PDF remains a snapshot.
 Save valid personal blood-pressure ranges in Settings before generating a
-report: both ranges always appear on its blood-pressure chart. Reports cover at
-most one year; select 24 Hrs (today), 7 days, 30 days, 12 months or an
-inclusive custom period. Four landscape pages show blood pressure and pulse:
-the existing charts and two additional daily-average charts. Other pages remain
-portrait. The existing charts use the Dashboard's selected display and
-accessibility palette, with straight lines and period-dependent scaling. The
-30-day preset already shows daily averages; a custom period uses custom scaling.
+report. Reports cover at
+most one year; select 24 Hrs (today), 7 days, 30 days or an
+inclusive custom period. A landscape page shows the Dashboard's combined blood
+pressure and pulse chart using the report period and the Dashboard's display
+filter, accessibility palette, daily-average setting and personal-range
+visibility. The 30-day preset always shows daily averages. Other pages remain
+portrait.
 
-The additional charts use the same display filter and palette but connect
-daily averages with straight lines. Each point averages all included readings
+For daily averages, each point averages all included readings
 from one measurement calendar date, with each reading weighted equally. Points
 are positioned at noon to identify the day, not the measurement time. These
 are not session averages or assessment averages: day 1 remains included, and
 tracking-day boundaries do not change the calendar date used here. Days without
 readings have no point. The chart display filter does not change the report
-summary or detailed history.
+summary or detailed history. The optional Statistics snapshot uses the latest
+four individual readings in the report period, regardless of the Dashboard
+session filter. It includes the chart, reading table and explanatory thresholds
+as an informational visual guide, not a diagnosis. The existing measurement
+summary remains in every report.
 
 When observations are included, detailed history uses the arm icon for a
 movement flag of 1 and the heart icon for an irregular-heartbeat flag of 1;
@@ -294,7 +338,7 @@ The Dashboard refreshes when visible or reopened. Select **Refresh** to reload
 its readings and personal ranges manually without changing the current chart
 settings or applied date range. Measurement History refreshes
 after a successful transfer, unless a note has unsaved edits. A transfer can
-also be started from **Device Settings**. The monitor must already be paired.
+also be started from **Device Setup**. The monitor must already be paired.
 
 Omblepy is included as a Git submodule from
 [felthamn136/omblepy](https://github.com/felthamn136/omblepy). A different
@@ -329,11 +373,21 @@ the ICO before rebuilding:
 python -c "from PIL import Image; Image.open(r'bp_app\assets\mea_tabula_application_icon.png').convert('RGBA').save(r'bp_app\assets\mea_tabula_application_icon.ico', sizes=[(n,n) for n in (16,20,24,32,40,48,64,128,256)])"
 ```
 
-The bundled `bp_app\assets\user_guide.zip` includes the source PDF, page
-images and search index. To update it after revising the guide, use an
-environment with PyMuPDF installed and run
-`python .\tools\build_help.py <guide.pdf> .\bp_app\assets\user_guide.zip`,
-then rebuild the application. This generation tool is not needed to run Help.
+Every build from `MeaTabularBP.spec` regenerates its bundled Help PDF, page
+images and search index using the version in `bp_app\assets\app_version.txt`.
+Build dependencies include PyMuPDF; generation failures stop the build.
+
+The original guide is retained in `user_guides`; editable replacement pages
+are in `user_guides\help_updates.md`. To refresh the separate current PDF and
+the Help asset used when running from source, run:
+
+```powershell
+python .\tools\update_user_guide.py ".\user_guides\Mea_Tabula_User_Guide_Sections_1-15_Updated.pdf" .\user_guides\help_updates.md .\user_guides\Mea_Tabula_User_Guide_Current.pdf
+python .\tools\build_help.py .\user_guides\Mea_Tabula_User_Guide_Current.pdf .\bp_app\assets\user_guide.zip
+```
+
+Refresh these source copies after updating the version or guide content.
+The generation tools are not needed to run Help.
 
 PyInstaller builds for the operating system on which it runs. A Linux build
 must be made and tested on Linux; Linux packaging and Bluetooth transfer have
@@ -345,6 +399,12 @@ On 64-bit Windows, install Inno Setup 6 and the Python build dependencies above.
 From the repository root, build the portable folder and backup helper, then
 compile the installer:
 
+The installer reads its version and filename from the built application's bundled
+`app_version.txt`, which is also displayed on the About tab. Rebuild the
+application after changing the [version file](../bp_app/assets/app_version.txt);
+see the [versioning convention](../README.md#versioning). If overriding
+`BuildDir`, supply an absolute path to the application build folder.
+
 ```powershell
 python -m PyInstaller .\MeaTabularBP.spec
 python -m PyInstaller --onefile --name MeaTabulaBackup --paths . --distpath .\dist\installer-tools --workpath .\build\installer-backup --specpath .\build .\tools\installer_backup.py
@@ -352,22 +412,23 @@ python -m PyInstaller --onefile --name MeaTabulaBackup --paths . --distpath .\di
 ```
 
 Use the actual path to `ISCC.exe` if installed elsewhere. The resulting
-`dist\installer\MeaTabula-Setup.exe` is an unsigned test installer, not a
+`dist\installer\MeaTabula-Beta-Setup-<version>.exe` is an unsigned test installer, not a
 production release. The target needs 64-bit Windows 10 or later and working
 Bluetooth support for monitor transfer; it does not need a separate Python,
 SQLite or Omblepy installation.
 
-On a new Windows profile, the app creates a database with no user records on
-first launch; no database is needed in the installer. Existing databases are
-preserved on reinstall and upgrade, not cleared. The installer excludes
+The packaged beta uses its own database and transfer folder, separate from
+source runs and earlier installations. On first launch it creates an empty
+database; it does not import or delete earlier data. Reinstalling or upgrading
+preserves beta data, rather than resetting it. The installer excludes
 SQLite/database files, CSV files and known application data JSON files from
 the application payload. Build from a clean output folder and review the
 release contents for personal data before distributing: filename exclusions
 cannot identify data hidden under other names or inside archives.
 
 Close all copies of the app before setup and do not reopen them until setup
-finishes. Setup backs up the existing primary database, or the legacy database
-if there is no primary, before installing files. It verifies the SQLite
+finishes. Setup backs up an existing beta database before installing files.
+It verifies the SQLite
 integrity, foreign keys and recognized readings table and aborts if backup
 fails. Backups are stored alongside the source as
 `readings.pre-installer-*.sqlite3` and contain unencrypted health data.
@@ -426,8 +487,10 @@ Never modify signed files after verification.
 Signing identifies the publisher and detects changes; it does not encrypt
 user data or guarantee that Windows SmartScreen will show no warning.
 
-Readings are stored in `%USERPROFILE%\SQLite_UserDate\readings.sqlite3`
-on Windows (`~/SQLite_UserDate/readings.sqlite3` on Linux).
+The packaged beta stores readings in
+`%USERPROFILE%\MeaTabula-Beta\SQLite_UserDate\readings.sqlite3`.
+Source runs use `%USERPROFILE%\SQLite_UserDate\readings.sqlite3` on Windows
+(`~/SQLite_UserDate/readings.sqlite3` on Linux).
 Each reading has a permanent numeric `reading_id` primary key. The timestamp
 remains unique for import matching, as in Omblepy's CSV merge.
 Transfers add new timestamps without changing saved readings. If a timestamp
@@ -520,7 +583,7 @@ SQLite clients accessing the database directly must enable foreign keys.
 Notes and existing backups can contain private text in plain text; deleting a
 note does not guarantee its secure erasure from files or backups.
 
-On the first run after changing the SQLite folder, if the destination database
+For source runs, on the first run after changing the SQLite folder, if the destination database
 does not exist, the application copies the previous database and
 schema-migration backups into `SQLite_UserDate` without overwriting existing
 files. The original copies are retained at
@@ -542,7 +605,8 @@ To restore a backup, close all copies of the app and other database tools.
 Move the existing `readings.sqlite3` and any files named
 `readings.sqlite3-wal`, `readings.sqlite3-shm` or `readings.sqlite3-journal`
 together to a secure recovery folder without deleting them. Copy the backup
-into `SQLite_UserDate` as `readings.sqlite3`, retaining the original backup.
+into the appropriate database folder above as `readings.sqlite3`, retaining
+the original backup.
 Restart the app and check the restored data; changes made after that backup
 will not be present. Keep all files and seek help if recovery fails.
 

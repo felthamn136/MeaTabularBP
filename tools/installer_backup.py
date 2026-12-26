@@ -7,7 +7,7 @@ import sys
 import uuid
 from pathlib import Path
 
-from bp_app.paths import copy_database
+from bp_app.paths import copy_database, user_data_locations
 from bp_app.schema import database_available
 
 
@@ -32,11 +32,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--error-file", type=Path, required=True)
     args = parser.parse_args()
-    home = Path.home()
     local_appdata = os.environ.get("LOCALAPPDATA")
-    data_root = (
-        Path(local_appdata) / "MeaTabularBP" if local_appdata else home / ".mea-tabular-bp"
-    ) / "readings"
+    home, data_root = user_data_locations(
+        Path.home(), Path(local_appdata) if local_appdata else None, beta=True
+    )
     try:
         backup_before_install(home, data_root)
     except (OSError, sqlite3.Error) as exc:

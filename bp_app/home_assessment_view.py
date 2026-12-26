@@ -47,10 +47,12 @@ class HomeAssessmentDialog(tk.Toplevel):
             row = ttk.Frame(part)
             row.pack()
             ttk.Entry(row, textvariable=variable, width=12).pack(side="left")
-            ttk.Button(
+            button = ttk.Button(
                 row, text=f"Choose {label} date", image=(calendar_icons[0], "disabled", calendar_icons[1]),
-                compound="image", width=3, command=lambda v=variable: self.open_calendar(v),
-            ).pack(side="left", padx=(5, 0))
+                compound="image", width=3,
+            )
+            button.configure(command=lambda v=variable, anchor=button: self.open_calendar(v, anchor))
+            button.pack(side="left", padx=(5, 0))
         ttk.Button(dates, text="Load readings", command=self.load_period).pack(side="left", anchor="s")
         ttk.Label(
             content,
@@ -128,13 +130,13 @@ class HomeAssessmentDialog(tk.Toplevel):
         self.invalidate_assessment()
         self.status.set("The period changed. Load readings and review the selection again.")
 
-    def open_calendar(self, variable):
+    def open_calendar(self, variable, anchor):
         try:
             initial = self.parse_date(variable.get()) if variable.get().strip() else date.today()
         except ValueError as exc:
             messagebox.showerror("Invalid date", str(exc), parent=self)
             return
-        picker = DatePicker(self, initial, lambda selected: variable.set(format_custom_date(selected)))
+        picker = DatePicker(self, initial, lambda selected: variable.set(format_custom_date(selected)), anchor)
         picker.window.bind(
             "<Destroy>",
             lambda event: self.grab_set() if event.widget is picker.window and self.winfo_exists() else None,

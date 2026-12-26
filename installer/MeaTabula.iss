@@ -1,5 +1,5 @@
 #ifndef BuildDir
-  #define BuildDir "..\dist\MeaTabularBP"
+  #define BuildDir AddBackslash(SourcePath) + "..\dist\MeaTabularBP"
 #endif
 #ifndef BackupTool
   #define BackupTool "..\dist\installer-tools\MeaTabulaBackup.exe"
@@ -8,24 +8,33 @@
   #define OutputDir "..\dist\installer"
 #endif
 #ifndef AppId
-  #define AppId "MeaTabula.Personal"
+  #define AppId "MeaTabula.Personal.Beta"
 #endif
-#ifndef AppVersion
-  #define AppVersion "0.1.0"
+#ifdef AppVersion
+  #error AppVersion is read from the application build and must not be overridden.
+#endif
+#define VersionFile FileOpen(AddBackslash(BuildDir) + "_internal\bp_app\assets\app_version.txt")
+#if !VersionFile
+  #error The application build is missing its version file. Rebuild the application first.
+#endif
+#define AppVersion Trim(FileRead(VersionFile))
+#call FileClose(VersionFile)
+#if AppVersion == ""
+  #error The application build version file is empty.
 #endif
 
 [Setup]
 AppId={#AppId}
-AppName=Mea Tabula
+AppName=Mea Tabula Beta
 AppVersion={#AppVersion}
-DefaultDirName={localappdata}\Programs\Mea Tabula
-DefaultGroupName=Mea Tabula
+DefaultDirName={localappdata}\Programs\Mea Tabula Beta
+DefaultGroupName=Mea Tabula Beta
 AllowNoIcons=yes
 PrivilegesRequired=lowest
 ArchitecturesAllowed=x64compatible
 MinVersion=10.0
 OutputDir={#OutputDir}
-OutputBaseFilename=MeaTabula-Setup
+OutputBaseFilename=MeaTabula-Beta-Setup-{#AppVersion}
 SetupIconFile=..\bp_app\assets\mea_tabula_application_icon.ico
 Compression=lzma2
 SolidCompression=yes
@@ -46,8 +55,8 @@ Source: "{#BuildDir}\*"; DestDir: "{app}"; Excludes: "*.sqlite*,*.db,*.db-*,*.db
 Source: "{#BackupTool}"; Flags: dontcopy
 
 [Icons]
-Name: "{group}\Mea Tabula"; Filename: "{app}\MeaTabularBP.exe"
-Name: "{autodesktop}\Mea Tabula"; Filename: "{app}\MeaTabularBP.exe"; Tasks: desktopicon
+Name: "{group}\Mea Tabula Beta"; Filename: "{app}\MeaTabularBP.exe"
+Name: "{autodesktop}\Mea Tabula Beta"; Filename: "{app}\MeaTabularBP.exe"; Tasks: desktopicon
 
 [Run]
 Filename: "{app}\MeaTabularBP.exe"; Description: "Launch Mea Tabula"; Flags: nowait postinstall skipifsilent

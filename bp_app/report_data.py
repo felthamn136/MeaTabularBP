@@ -30,6 +30,9 @@ class ReportOptions:
     line_style: str = DEFAULT_LINE_STYLE
     chart_display: str = "Individual Measurements"
     assessment: Optional[HomeAssessment] = None
+    daily_averages: bool = True
+    show_ranges: bool = True
+    include_statistics: bool = False
 
     def contains(self, day):
         return self.start is not None and self.end is not None and self.start <= day <= self.end

@@ -14,9 +14,9 @@ from unittest.mock import MagicMock, patch
 
 from reportlab.platypus import Image, Paragraph, Table
 from reportlab.lib import colors
-from reportlab.pdfbase import pdfmetrics
 
 from bp_app.automatic_sessions import AutomaticSessionSettings, load_settings, save_settings
+from bp_app.dashboard import DASHBOARD_NORMAL_PALETTE
 from bp_app.display import ReadingDisplay, center_window, create_calendar_icon, parse_custom_date
 from bp_app.csv_import import ImportReading, ImportRow, save_import
 from bp_app.gp_details import GPDetails, GPDetailsSnapshot, save_gp_details
@@ -26,7 +26,7 @@ from bp_app.manual_entry import ManualMeasurement, save_manual_measurements
 from bp_app.notes import load_note, save_note
 from bp_app.personal_details import PersonalDetails, PersonalDetailsSnapshot, save_personal_details
 from bp_app.preview_files import PreviewLease, cleanup_abandoned_previews, preview_root
-from bp_app.report_chart import PDFChartCanvas, report_chart_data
+from bp_app.report_chart import PDFChartCanvas, PDFStatisticsCanvas, StatisticsSnapshot, report_chart_data
 from bp_app.report_data import ReportEvent, ReportOptions, earliest_report_date, load_report_data
 from bp_app.report_pdf import ReadingChart, build_report_pdf, register_report_fonts, rounded_average
 from bp_app.report_view import ReportDialog
@@ -242,6 +242,8 @@ class ReportTests(unittest.TestCase):
         root.withdraw()
         self.addCleanup(root.destroy)
         app = ReadingDisplay(root, Path(self.folder.name), Path(self.folder.name), self.database)
+        app.dashboard.show_daily_averages.set(False)
+        app.dashboard.show_target_bands.set(False)
         app.dashboard.assessment_button.invoke()
         assessment_dialog = app.assessment_dialog
         assessment_dialog.start.set("01/01/2026")
@@ -253,6 +255,9 @@ class ReportTests(unittest.TestCase):
         assessment_dialog.report()
         report_dialog = app.report_dialog
         self.assertIs(report_dialog.selected_options().assessment, assessment_dialog.assessment)
+        self.assertFalse(report_dialog.selected_options().daily_averages)
+        self.assertFalse(report_dialog.selected_options().show_ranges)
+        report_dialog.include_statistics.set(True)
         with patch("bp_app.report_view.os.startfile"):
             report_dialog.preview()
         self.assertIsNotNone(report_dialog.preview_bytes)
@@ -431,17 +436,21 @@ class ReportTests(unittest.TestCase):
             replace(data.readings[0], timestamp=datetime(2026, 1, 1, 3), systolic=110, diastolic=70, pulse=60),
             replace(data.readings[1], timestamp=datetime(2026, 1, 1, 21), systolic=130, diastolic=80, pulse=80),
         )
-        options = replace(OPTIONS, end=date(2026, 1, 1), chart_period="24 Hrs", palette="Protanopia")
+        options = replace(OPTIONS, end=date(2026, 1, 1), chart_period="24 Hrs",
+                          palette="Protanopia", daily_averages=False)
         daily = replace(data, readings=readings, options=options)
         chart = ReadingChart(daily)
         chart.canv = MagicMock()
         chart.draw()
         labels = [call.args[2] for call in chart.canv.drawString.call_args_list]
-        self.assertIn("00:00", labels)
-        self.assertIn("24:00", labels)
+        self.assertIn("Blood pressure and pulse", labels)
+        self.assertIn("Systolic", labels)
+        self.assertIn("Diastolic", labels)
+        self.assertIn("Pulse", labels)
         self.assertIn("Systolic range", labels)
         self.assertIn("Diastolic range", labels)
-        self.assertTrue(any(label.endswith(" mmHg") for label in labels))
+        self.assertIn("mmHg", labels)
+        self.assertIn("bpm", labels)
         self.assertIn(colors.HexColor("#D55E00"), [c.args[0] for c in chart.canv.setStrokeColor.call_args_list])
         self.assertTrue(chart.canv.setDash.called)
         empty_chart = ReadingChart(replace(daily, readings=()))
@@ -451,12 +460,12 @@ class ReportTests(unittest.TestCase):
         self.assertIn("No readings in this range", empty_labels)
         self.assertIn("Systolic range", empty_labels)
         self.assertIn("Diastolic range", empty_labels)
-        pulse_chart = ReadingChart(daily, pulse=True)
-        pulse_chart.canv = MagicMock()
-        pulse_chart.draw()
-        pulse_labels = [call.args[2] for call in pulse_chart.canv.drawString.call_args_list]
-        self.assertTrue(any(label.endswith(" bpm") for label in pulse_labels))
-        self.assertNotIn("Systolic range", pulse_labels)
+        hidden_chart = ReadingChart(replace(daily, options=replace(options, show_ranges=False)))
+        hidden_chart.canv = MagicMock()
+        hidden_chart.draw()
+        hidden_labels = [call.args[2] for call in hidden_chart.canv.drawString.call_args_list]
+        self.assertNotIn("Systolic range", hidden_labels)
+        self.assertNotIn("Diastolic range", hidden_labels)
 
         monthly = replace(daily, options=replace(options, end=date(2026, 1, 30), chart_period="30 Days"))
         points = report_chart_data(monthly)
@@ -465,14 +474,13 @@ class ReportTests(unittest.TestCase):
         chart.canv = MagicMock()
         chart.draw()
         labels = [call.args[2] for call in chart.canv.drawString.call_args_list]
-        self.assertEqual([label for label in labels if label.startswith("Day ")],
-                         [f"Day {day}" for day in range(1, 31)])
+        self.assertIn("Blood pressure and pulse", labels)
         with patch("bp_app.report_pdf.BaseDocTemplate.build") as build:
             build_report_pdf(monthly, Path(self.folder.name) / "unused.pdf")
         self.assertEqual(sum(
-            isinstance(item, Paragraph) and "Points show daily averages." in item.getPlainText()
+            isinstance(item, Paragraph) and "Calendar-day means" in item.getPlainText()
             for item in build.call_args.args[0]
-        ), 2)
+        ), 1)
         custom = report_chart_data(replace(monthly, options=replace(monthly.options, chart_period="Custom")))
         self.assertFalse(custom.daily_averages)
         self.assertEqual(len(custom.raw), 2)
@@ -513,12 +521,23 @@ class ReportTests(unittest.TestCase):
         self.assertEqual([(point.systolic, point.reading_count) for point in filtered.pressure], [(120, 2)])
         self.assertEqual(report_chart_data(replace(data, readings=(), options=options),
                                            daily_averages=True).pressure, ())
-        chart = ReadingChart(replace(data, readings=readings, options=options), daily_averages=True)
+        chart = ReadingChart(replace(data, readings=readings, options=replace(options, daily_averages=True)))
         chart.canv = MagicMock()
-        with patch("bp_app.report_chart.draw_charts") as draw:
+        with patch("bp_app.report_chart.draw_dashboard_chart") as draw:
             chart.draw()
-        self.assertEqual(draw.call_args.args[7], "Straight Lines (Raw)")
         self.assertTrue(draw.call_args.args[3].daily_averages)
+        self.assertEqual(draw.call_args.args[7], data.targets)
+        self.assertEqual(draw.call_args.args[4], DASHBOARD_NORMAL_PALETTE)
+        filtered_data = replace(data, readings=readings, options=replace(
+            options, daily_averages=False, show_ranges=False, chart_display="Evening Sessions",
+        ))
+        chart = ReadingChart(filtered_data)
+        chart.canv = MagicMock()
+        with patch("bp_app.report_chart.draw_dashboard_chart") as draw:
+            chart.draw()
+        self.assertFalse(draw.call_args.args[3].daily_averages)
+        self.assertEqual(len(draw.call_args.args[3].raw), 2)
+        self.assertIsNone(draw.call_args.args[7])
 
     def test_daily_average_chart_labels_calendar_dates_not_measurement_times(self):
         self.populate()
@@ -527,16 +546,13 @@ class ReportTests(unittest.TestCase):
         for days, period in ((1, "24 Hrs"), (7, "7 Days")):
             with self.subTest(days=days):
                 options = replace(OPTIONS, end=date(2026, 1, days), chart_period=period)
-                chart = ReadingChart(replace(data, options=options), daily_averages=True)
+                chart = ReadingChart(replace(data, options=replace(options, daily_averages=True)))
                 chart.canv = MagicMock()
                 chart.draw()
                 labels = [call.args[2] for call in chart.canv.drawString.call_args_list]
-                self.assertIn("Measurement date", labels)
-                self.assertNotIn("Measurement time", labels)
+                self.assertIn("Thu 1 Jan", labels)
+                self.assertIn("n=1", labels)
                 self.assertNotIn("00:00", labels)
-                self.assertFalse(any(label.endswith(" AM") or label.endswith(" PM") for label in labels))
-                if days == 1:
-                    self.assertIn("01/01/2026", labels)
 
     def test_daily_average_pages_explain_their_basis(self):
         self.populate()
@@ -544,55 +560,40 @@ class ReportTests(unittest.TestCase):
         with patch("bp_app.report_pdf.BaseDocTemplate.build") as build:
             build_report_pdf(data, Path(self.folder.name) / "unused.pdf")
         paragraphs = [item.getPlainText() for item in build.call_args.args[0] if isinstance(item, Paragraph)]
-        self.assertIn("Blood pressure - daily averages", paragraphs)
-        self.assertIn("Pulse - daily averages", paragraphs)
+        self.assertIn("Blood pressure and pulse", paragraphs)
         descriptions = [text for text in paragraphs if text.startswith("Calendar-day means")]
-        self.assertEqual(len(descriptions), 2)
+        self.assertEqual(len(descriptions), 1)
         self.assertTrue(all("Day 1 is included" in text and "not session or assessment averages" in text
                             for text in descriptions))
 
-    def test_pdf_charts_use_available_width_without_legend_axis_overlap(self):
+    def test_pdf_dashboard_chart_renders_both_axes_and_target_bands(self):
         self.populate()
         data = load_report_data(self.database, OPTIONS)
         register_report_fonts()
-        for pulse in (False, True):
-            for value in (140, 9223372036854775807):
-                with self.subTest(pulse=pulse, value=value):
-                    readings = (replace(data.readings[0], systolic=value, pulse=value),)
-                    chart = ReadingChart(replace(data, readings=readings), pulse=pulse)
-                    chart.canv = MagicMock()
-                    labels, axes = [], []
-                    original_text = PDFChartCanvas.create_text
-                    original_rectangle = PDFChartCanvas.create_rectangle
+        chart = ReadingChart(data)
+        chart.canv = MagicMock()
+        labels, rectangles = [], []
+        original_text = PDFChartCanvas.create_text
+        original_rectangle = PDFChartCanvas.create_rectangle
 
-                    def capture_text(canvas, x, y, **options):
-                        tags = options.get("tags", ())
-                        if "chart-legend" in tags or "y-axis-tick" in tags:
-                            labels.append((x, options["text"], tags))
-                        return original_text(canvas, x, y, **options)
+        def capture_text(canvas, x, y, **options):
+            labels.append(options.get("tags", ()))
+            return original_text(canvas, x, y, **options)
 
-                    def capture_rectangle(canvas, x1, y1, x2, y2, **options):
-                        if options.get("tags") == "chart-axis":
-                            axes.append((x1, x2))
-                        return original_rectangle(canvas, x1, y1, x2, y2, **options)
+        def capture_rectangle(canvas, x1, y1, x2, y2, **options):
+            rectangles.append((x1, x2, options.get("tags", ())))
+            return original_rectangle(canvas, x1, y1, x2, y2, **options)
 
-                    with patch.object(PDFChartCanvas, "create_text", capture_text), \
-                         patch.object(PDFChartCanvas, "create_rectangle", capture_rectangle):
-                        chart.draw()
-                    legend_right = max(
-                        x + pdfmetrics.stringWidth(label, chart.font, chart.font_size)
-                        for x, label, tags in labels if "chart-legend" in tags
-                    )
-                    axis_left = min(
-                        x - pdfmetrics.stringWidth(label, chart.font, chart.font_size)
-                        for x, label, tags in labels if "y-axis-tick" in tags
-                    )
-                    self.assertGreaterEqual(axis_left - legend_right, 8)
-                    self.assertLessEqual(axis_left - legend_right, 16)
-                    if value == 140:
-                        self.assertGreater(axes[0][1] - axes[0][0], 560 if pulse else 520)
+        with patch.object(PDFChartCanvas, "create_text", capture_text), \
+             patch.object(PDFChartCanvas, "create_rectangle", capture_rectangle):
+            chart.draw()
+        self.assertTrue(any("pressure-y-axis-tick" in tags for tags in labels))
+        self.assertTrue(any("pulse-y-axis-tick" in tags for tags in labels))
+        self.assertEqual(sum("target-band" in tags for _, _, tags in rectangles), 2)
+        axis = next((x1, x2) for x1, x2, tags in rectangles if tags == "chart-axis")
+        self.assertGreater(axis[1] - axis[0], 500)
 
-    def test_weekly_chart_smooth_lines_and_accessibility_render_in_pdf(self):
+    def test_weekly_dashboard_chart_and_accessibility_render_in_pdf(self):
         self.populate()
         data = load_report_data(self.database, OPTIONS)
         readings = (
@@ -610,10 +611,10 @@ class ReportTests(unittest.TestCase):
         chart.canv = MagicMock()
         chart.draw()
         labels = [call.args[2] for call in chart.canv.drawString.call_args_list]
-        self.assertIn("Thu AM", labels)
-        self.assertIn("Wed PM", labels)
+        self.assertIn("Thu 1 Jan", labels)
+        self.assertIn("n=1", labels)
         self.assertIn(colors.HexColor("#FAF8F5"), [c.args[0] for c in chart.canv.setFillColor.call_args_list])
-        self.assertTrue(chart.canv.beginPath.return_value.curveTo.called)
+        self.assertTrue(chart.canv.setDash.called)
         output = Path(self.folder.name) / "weekly.pdf"
         build_report_pdf(data, output)
         self.assertTrue(output.read_bytes().startswith(b"%PDF-"))
@@ -633,7 +634,7 @@ class ReportTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "ranges in Settings"):
             build_report_pdf(replace(data, targets=None), Path(self.folder.name) / "missing.pdf")
 
-    def test_real_pdf_has_four_landscape_chart_pages_between_portrait_pages(self):
+    def test_real_pdf_has_one_landscape_chart_page_between_portrait_pages(self):
         self.populate()
         data = load_report_data(self.database, OPTIONS)
         output = Path(self.folder.name) / "orientations.pdf"
@@ -641,7 +642,7 @@ class ReportTests(unittest.TestCase):
         original_draw = ReadingChart.draw
 
         def capture_chart(chart):
-            chart_pages.append((chart.pulse, chart.daily_averages, chart.canv.getPageNumber()))
+            chart_pages.append(chart.canv.getPageNumber())
             original_draw(chart)
 
         with patch.object(ReadingChart, "draw", capture_chart):
@@ -650,13 +651,75 @@ class ReportTests(unittest.TestCase):
             (float(width), float(height))
             for width, height in re.findall(rb"/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]", output.read_bytes())
         ]
-        self.assertEqual([width > height for width, height in dimensions], [False, True, True, True, True, False])
-        self.assertEqual(chart_pages, [(False, False, 2), (True, False, 3), (False, True, 4), (True, True, 5)])
+        self.assertEqual([width > height for width, height in dimensions], [False, True, False])
+        self.assertEqual(chart_pages, [2])
         monthly = replace(data, options=replace(OPTIONS, end=date(2026, 1, 30), chart_period="30 Days"))
         build_report_pdf(monthly, output)
         dimensions = re.findall(rb"/MediaBox\s*\[\s*0\s+0\s+([\d.]+)\s+([\d.]+)\s*\]", output.read_bytes())
         self.assertEqual([float(width) > float(height) for width, height in dimensions],
-                         [False, True, True, True, True, False])
+                         [False, True, False])
+
+    def test_optional_statistics_uses_latest_unfiltered_readings_and_real_pdf(self):
+        self.populate()
+        data = load_report_data(self.database, OPTIONS)
+        readings = tuple(
+            replace(data.readings[0], timestamp=datetime(2026, 1, 1, hour),
+                    systolic=systolic, diastolic=diastolic, session_id=None)
+            for hour, systolic, diastolic in (
+                (1, 110, 70), (2, 130, 80), (3, 80, 85), (4, 142, 50), (5, 150, 95),
+            )
+        )
+        options = replace(OPTIONS, include_statistics=True, chart_display="Evening Sessions")
+        selected = replace(data, readings=readings, options=options)
+        output = Path(self.folder.name) / "statistics.pdf"
+        with patch("bp_app.report_pdf.BaseDocTemplate.build") as build:
+            build_report_pdf(selected, output)
+        story = build.call_args.args[0]
+        snapshot = next(item for item in story if isinstance(item, StatisticsSnapshot))
+        self.assertEqual([reading[0].hour for reading in snapshot.readings], [2, 3, 4, 5])
+        paragraphs = [item.getPlainText() for item in story if isinstance(item, Paragraph)]
+        self.assertTrue(any("not a diagnosis" in text for text in paragraphs))
+        self.assertTrue(any("135/85" in text and "yellow" in text for text in paragraphs))
+        self.assertTrue(any("outside purple" in text for text in paragraphs))
+        tables = [item for item in story if isinstance(item, Table)]
+        range_values = [
+            cell.getPlainText() for item in tables for row in item._cellvalues
+            for cell in row if isinstance(cell, Paragraph)
+        ]
+        self.assertIn("Check", range_values)
+        self.assertIn("Low+high", range_values)
+        self.assertIn("Home high", range_values)
+
+        captured = []
+        original = PDFStatisticsCanvas.create_oval
+
+        def capture(canvas, *coordinates, **kwargs):
+            captured.append(kwargs.get("tags", ()))
+            return original(canvas, *coordinates, **kwargs)
+
+        with patch.object(PDFStatisticsCanvas, "create_oval", capture):
+            build_report_pdf(selected, output)
+        self.assertTrue(output.read_bytes().startswith(b"%PDF-"))
+        self.assertEqual(sum("point" in tags for tags in captured), 4)
+        self.assertEqual(sum("latest" in tags for tags in captured), 1)
+
+        with patch("bp_app.report_pdf.BaseDocTemplate.build") as build:
+            build_report_pdf(replace(selected, options=replace(options, include_statistics=False)), output)
+        self.assertFalse(any(isinstance(item, StatisticsSnapshot) for item in build.call_args.args[0]))
+        build_report_pdf(replace(selected, readings=()), output)
+        self.assertTrue(output.read_bytes().startswith(b"%PDF-"))
+
+    def test_pdf_statistics_chart_omits_labels_overlapping_readings(self):
+        register_report_fonts()
+        snapshot = StatisticsSnapshot(((datetime(2026, 1, 1), 165, 70, 60),))
+        snapshot.canv = MagicMock()
+        snapshot.draw()
+        labels = [call.args[2] for call in snapshot.canv.drawString.call_args_list]
+        self.assertNotIn("High", labels)
+        self.assertIn("1", labels)
+        fills = [call.args[0] for call in snapshot.canv.setFillColor.call_args_list]
+        self.assertIn(colors.HexColor("#ef9da8"), fills)
+        self.assertIn(colors.HexColor("#8fd2a1"), fills)
 
     def test_dialog_period_presets_and_one_year_limit(self):
         root = tk.Tk()
@@ -664,6 +727,8 @@ class ReportTests(unittest.TestCase):
         self.addCleanup(root.destroy)
         icons = (create_calendar_icon(root, "#315d8a"), create_calendar_icon(root, "#999999"))
         dialog = ReportDialog(root, self.database, parse_custom_date, center_window, icons, "Tritanopia")
+        self.assertEqual(tuple(dialog.period_box["values"]),
+                         ("24 Hrs (today)", "Last 7 days", "Last 30 days", "Custom"))
         for label, days, chart_period in (
             ("24 Hrs (today)", 1, "24 Hrs"), ("Last 7 days", 7, "7 Days"),
             ("Last 30 days", 30, "30 Days"),
@@ -673,9 +738,12 @@ class ReportTests(unittest.TestCase):
             self.assertEqual((options.end - options.start).days + 1, days)
             self.assertEqual((options.chart_period, options.palette), (chart_period, "Tritanopia"))
         dialog.period.set("Last 12 months")
-        options = dialog.selected_options()
-        self.assertEqual(options.start, earliest_report_date(options.end))
+        with self.assertRaisesRegex(ValueError, "valid reporting period"):
+            dialog.selected_options()
         dialog.period.set("Custom")
+        dialog.start.set("01/01/2024")
+        dialog.end.set("31/12/2024")
+        self.assertEqual(dialog.selected_options().start, date(2024, 1, 1))
         dialog.start.set("01/01/2024")
         dialog.end.set("01/01/2025")
         with self.assertRaisesRegex(ValueError, "one year"):
@@ -769,6 +837,13 @@ class ReportTests(unittest.TestCase):
         self.assertIs(root.grab_current(), dialog)
         dialog.start.set("01/01/2026")
         dialog.end.set("02/01/2026")
+        with patch("bp_app.report_view.os.startfile"):
+            dialog.preview()
+        self.assertFalse(dialog.selected_options().include_statistics)
+        dialog.include_statistics.set(True)
+        self.assertIsNone(dialog.preview_bytes)
+        self.assertEqual(str(dialog.save_button["state"]), "disabled")
+        self.assertTrue(dialog.selected_options().include_statistics)
         with patch("bp_app.report_view.os.startfile"):
             dialog.preview()
         self.assertEqual(str(dialog.save_button["state"]), "normal")

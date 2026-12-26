@@ -3,6 +3,7 @@ import json
 import tempfile
 import tkinter as tk
 import unittest
+from datetime import date
 from pathlib import Path
 from tkinter import ttk
 from unittest.mock import patch
@@ -14,7 +15,9 @@ from bp_app.appearance import (
 )
 from bp_app.branding import set_application_icon
 from bp_app.dashboard import WrappingFrame
+from bp_app.date_picker import DatePicker
 from bp_app.display import ReadingDisplay
+from bp_app.medication_view import EventDialog, MedicationDialog
 
 
 def contrast(first, second):
@@ -24,6 +27,10 @@ def contrast(first, second):
         return sum(weight * value for weight, value in zip((0.2126, 0.7152, 0.0722), linear))
     high, low = sorted((luminance(first), luminance(second)), reverse=True)
     return (high + 0.05) / (low + 0.05)
+
+
+def tab_images(notebook, tab):
+    return tuple(map(str, notebook.tk.splitlist(notebook.tab(tab, "image"))))
 
 
 class ApplicationIconTests(unittest.TestCase):
@@ -64,6 +71,65 @@ class AppearanceTests(unittest.TestCase):
         self.root.withdraw()
         self.addCleanup(self.root.destroy)
         self.app = ReadingDisplay(self.root, self.path, self.path, self.database)
+
+    def assert_navigation_icons(self, app, dark):
+        for tab in app.tabs.tabs():
+            self.assertEqual(str(app.tabs.tab(tab, "compound")), "left")
+            self.assertEqual(tab_images(app.tabs, tab), (str(app.tab_icons[tab][dark]),))
+        self.assertEqual(app.help_button.cget("text"), "Help")
+        self.assertEqual(str(app.help_button.cget("compound")), "image")
+        self.assertEqual(tuple(map(str, app.help_button.tk.splitlist(app.help_button.cget("image")))),
+                         (str(app.help_icons[dark]),))
+
+    def test_navigation_icons_follow_appearance_and_preserve_selection(self):
+        self.assertEqual(
+            [self.app.tabs.tab(tab, "text") for tab in self.app.tabs.tabs()],
+            ["Dashboard", "Measurement History", "Measurement Sessions", "Statistics",
+             "Medication Register", "Settings", "Device Setup", "About"],
+        )
+        self.assert_navigation_icons(self.app, False)
+        self.app.tabs.select(self.app.history_tab)
+        self.app.settings.dark_mode_button.invoke()
+        self.assert_navigation_icons(self.app, True)
+        self.assertEqual(self.app.tabs.select(), self.app.history_tab)
+        self.app.settings.dark_mode_button.invoke()
+        self.assert_navigation_icons(self.app, False)
+
+    def test_about_tab_displays_information_in_both_themes(self):
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        self.app.tabs.select(self.app.about)
+        for dark in (False, True):
+            if dark:
+                self.app.settings.dark_mode_button.invoke()
+            for geometry in ("1280x720", "800x600"):
+                with self.subTest(dark=dark, geometry=geometry):
+                    self.root.geometry(geometry)
+                    self.root.update()
+                    widgets = [self.app.about]
+                    for widget in widgets:
+                        widgets.extend(widget.winfo_children())
+                    labels = [widget for widget in widgets if isinstance(widget, ttk.Label)]
+                    texts = {label.cget("text") for label in labels}
+                    version = (Path(__file__).resolve().parent.parent / "bp_app" / "assets" /
+                               "app_version.txt").read_text(encoding="ascii").strip()
+                    self.assertTrue({
+                        "About Mea Tabula", "Mea Tabula", version,
+                        "Mea Tabula helps you record, store and report your home blood pressure readings "
+                        "in one easy-to-use application.",
+                        "Designed by Neil Feltham and developed with AI assistance.",
+                        "For record keeping and information only; not a substitute for professional medical advice.",
+                    }.issubset(texts))
+                    self.assertTrue(all(label.winfo_ismapped() for label in labels))
+                    for label in labels:
+                        self.assertLessEqual(label.winfo_rootx() + label.winfo_width(),
+                                             self.app.about.winfo_rootx() + self.app.about.winfo_width())
+                        self.assertLessEqual(label.winfo_rooty() + label.winfo_height(),
+                                             self.app.about.winfo_rooty() + self.app.about.winfo_height())
+                    self.assertEqual(
+                        ttk.Style(self.root).lookup("DashboardCard.TFrame", "background"),
+                        DARK_SURFACE if dark else "#ffffff",
+                    )
 
     def test_shared_graphic_and_compact_dashboard_in_both_modes(self):
         self.root.attributes("-alpha", 0)
@@ -430,7 +496,7 @@ class AppearanceTests(unittest.TestCase):
         self.root.attributes("-alpha", 0)
         self.root.deiconify()
         app = self.app
-        tab = next(tab for tab in app.tabs.tabs() if app.tabs.tab(tab, "text") == "Device Settings")
+        tab = next(tab for tab in app.tabs.tabs() if app.tabs.tab(tab, "text") == "Device Setup")
         app.tabs.select(tab)
         frame = self.root.nametowidget(tab)
         self.assertFalse(hasattr(app, "device_brand_label"))
@@ -515,6 +581,264 @@ class AppearanceTests(unittest.TestCase):
         self.assertEqual(self.app.dashboard.chart.cget("background").lower(), "#faf8f5")
         self.assertFalse(load_dark_mode(self.path / "appearance.json"))
 
+    def assert_centered_on_app(self, window):
+        for origin, size in (("winfo_rootx", "winfo_width"), ("winfo_rooty", "winfo_height")):
+            window_center = getattr(window, origin)() + getattr(window, size)() / 2
+            app_center = getattr(self.root, origin)() + getattr(self.root, size)() / 2
+            self.assertLessEqual(abs(window_center - app_center), 15, str(window))
+
+    def test_application_dialogs_center_and_follow_both_themes(self):
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        self.root.geometry("1100x800+180+100")
+        self.root.update()
+        factories = (
+            ("sync", lambda: (self.app.open_sync(), self.app.sync_dialog)[1]),
+            ("sync error", lambda: (
+                self.app.show_sync_error("Example", ValueError("Example"), "reading"), self.app.sync_error_dialog,
+            )[1]),
+            ("sync log", lambda: (self.app.show_sync_log(), self.app.sync_log_dialog)[1]),
+            ("manual entry", lambda: (self.app.open_manual_entry(), self.app.manual_entry_dialog)[1]),
+            ("CSV import", lambda: (self.app.open_csv_import(), self.app.csv_import_dialog)[1]),
+            ("report", lambda: (self.app.open_report(), self.app.report_dialog)[1]),
+            ("assessment", lambda: (self.app.open_assessment(), self.app.assessment_dialog)[1]),
+            ("monitoring", lambda: (
+                self.app.open_monitoring_protocol(), self.app.monitoring_protocol_dialog,
+            )[1]),
+            ("medication", lambda: MedicationDialog(self.app.medication_register)),
+            ("event", lambda: EventDialog(self.app.medication_register)),
+        )
+        for dark in (False, True):
+            if self.app.appearance.dark != dark:
+                self.app.settings.dark_mode_button.invoke()
+            for name, create in factories:
+                with self.subTest(dark=dark, dialog=name):
+                    dialog = create()
+                    try:
+                        self.root.update()
+                        self.assert_centered_on_app(dialog)
+                        self.assertEqual(dialog.cget("background"), DARK_BACKGROUND if dark else "#f3f6fa")
+                        widgets = [dialog]
+                        for widget in widgets:
+                            widgets.extend(widget.winfo_children())
+                        frames = [widget for widget in widgets if isinstance(widget, ttk.Frame)]
+                        labels = [widget for widget in widgets if isinstance(widget, ttk.Label)]
+                        buttons = [widget for widget in widgets if isinstance(widget, ttk.Button)]
+                        self.assertTrue(frames)
+                        self.assertTrue(labels)
+                        self.assertTrue(all(str(widget.cget("style")).startswith(("Popup.", "PopupCard."))
+                                            for widget in frames + labels))
+                        self.assertTrue(all(widget.cget("style") == "Popup.TButton" for widget in buttons))
+                        for widget in widgets:
+                            if isinstance(widget, ttk.Treeview):
+                                self.assertEqual(widget.cget("style"), "Popup.Treeview")
+                    finally:
+                        dialog.close()
+                        self.root.update()
+
+    def assert_calendar_at_button(self, window, button):
+        border = max(0, window.winfo_rootx() - window.winfo_x())
+        title_height = max(0, window.winfo_rooty() - window.winfo_y())
+        width = window.winfo_width() + 2 * border
+        height = window.winfo_height() + title_height + border
+        left, top = button.winfo_vrootx(), button.winfo_vrooty()
+        right, bottom = left + button.winfo_vrootwidth(), top + button.winfo_vrootheight()
+        expected_x = max(left, min(button.winfo_rootx() - 12, right - width))
+        expected_y = button.winfo_rooty() + button.winfo_height()
+        if expected_y + height > bottom:
+            expected_y = max(top, button.winfo_rooty() - height)
+        self.assertAlmostEqual(window.winfo_x(), expected_x, delta=2)
+        self.assertAlmostEqual(window.winfo_y(), expected_y, delta=2)
+
+    def test_calendar_follows_button_and_styles_new_month(self):
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        self.root.geometry("1100x800+250+120")
+        self.root.update()
+        self.app.open_manual_entry()
+        parent = self.app.manual_entry_dialog
+        parent.geometry("+0+0")
+        self.root.update()
+        self.app.dashboard.period.set("Custom")
+        self.app.dashboard.period.event_generate("<<ComboboxSelected>>")
+        self.root.update()
+        for dark in (False, True):
+            if self.app.appearance.dark != dark:
+                self.app.settings.dark_mode_button.invoke()
+            for owner, anchor in ((self.root, self.app.dashboard.date_controls[1]),
+                                  (parent, parent.rows[0].widgets[1])):
+                with self.subTest(dark=dark, owner=str(owner)):
+                    picker = DatePicker(owner, date(2026, 12, 1), lambda _value: None, anchor)
+                    self.root.update()
+                    self.assert_calendar_at_button(picker.window, anchor)
+                    self.assertEqual(picker.window.cget("background"), DARK_BACKGROUND if dark else "#f3f6fa")
+                    picker.shift_month(1)
+                    self.root.update()
+                    labels = [widget for widget in picker.days.winfo_children() if isinstance(widget, ttk.Label)]
+                    self.assertTrue(labels)
+                    self.assertTrue(all(widget.cget("style") == "Popup.TLabel" for widget in labels))
+                    picker.window.destroy()
+        parent.close()
+
+    def test_all_calendar_buttons_anchor_their_own_picker(self):
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        self.root.geometry("1100x800+180+40")
+        self.root.update()
+
+        def verify(owner, button, variable):
+            variable.set("15/06/2026")
+            self.root.update()
+            existing = set(owner.winfo_children())
+            button.invoke()
+            self.root.update()
+            windows = [child for child in owner.winfo_children()
+                       if child not in existing and isinstance(child, tk.Toplevel)]
+            self.assertEqual(len(windows), 1, str(button))
+            window = windows[0]
+            self.assert_calendar_at_button(window, button)
+            widgets = [window]
+            for widget in widgets:
+                widgets.extend(widget.winfo_children())
+            day = next(widget for widget in widgets
+                       if isinstance(widget, ttk.Button) and widget.cget("text") == "18")
+            day.invoke()
+            self.root.update()
+            self.assertEqual(variable.get(), "18/06/2026")
+
+        dashboard = self.app.dashboard
+        dashboard.period.set("Custom")
+        dashboard.period.event_generate("<<ComboboxSelected>>")
+        for button, variable in zip(dashboard.date_controls[1::2], (dashboard.from_date, dashboard.to_date)):
+            verify(self.root, button, variable)
+
+        self.app.tabs.select(self.app.history_tab)
+        self.app.range_dropdown.set("Custom")
+        self.app.range_dropdown.event_generate("<<ComboboxSelected>>")
+        for button, variable in ((self.app.from_calendar_button, self.app.from_date),
+                                 (self.app.to_calendar_button, self.app.to_date)):
+            verify(self.root, button, variable)
+
+        sessions = self.app.measurement_sessions
+        self.app.tabs.select(sessions)
+        self.root.update()
+        verify(self.root, sessions.calendar_button, sessions.session_date)
+
+        self.app.open_manual_entry()
+        manual = self.app.manual_entry_dialog
+        manual.add_row()
+        for row in manual.rows:
+            verify(manual, row.widgets[1], row.values[0])
+        with patch("bp_app.manual_entry_view.messagebox.askyesno", return_value=True):
+            manual.close()
+
+        self.app.open_report()
+        report = self.app.report_dialog
+        report.period.set("Custom")
+        for button, variable in zip(report.date_controls[1::2], (report.start, report.end)):
+            verify(report, button, variable)
+        report.close()
+
+        self.app.open_assessment()
+        assessment = self.app.assessment_dialog
+        widgets = [assessment]
+        for widget in widgets:
+            widgets.extend(widget.winfo_children())
+        buttons = {widget.cget("text"): widget for widget in widgets if isinstance(widget, ttk.Button)}
+        for label, variable in (("Choose Monitoring start (day 1) date", assessment.start),
+                                ("Choose Monitoring end date", assessment.end)):
+            verify(assessment, buttons[label], variable)
+        assessment.close()
+
+    def test_calendar_flips_above_button_near_screen_edge(self):
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        self.root.update()
+        screen_width, screen_height = self.root.winfo_screenwidth(), self.root.winfo_screenheight()
+        parent = tk.Toplevel(self.root)
+        parent.geometry(f"200x100+{screen_width - 240}+{screen_height - 145}")
+        button = ttk.Button(parent, text="Calendar")
+        button.place(x=110, y=55)
+        self.root.update()
+        picker = DatePicker(parent, date(2026, 12, 1), lambda _value: None, button)
+        self.root.update()
+        self.assert_calendar_at_button(picker.window, button)
+        self.assertLess(picker.window.winfo_y(), button.winfo_rooty())
+        picker.window.destroy()
+        parent.destroy()
+
+    def test_open_popup_follows_theme_changes(self):
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        self.root.update()
+        self.app.open_report()
+        dialog = self.app.report_dialog
+        self.root.update()
+        style = ttk.Style(self.root)
+        self.assertEqual(style.lookup("Popup.TLabel", "background"), "#f3f6fa")
+        self.app.settings.dark_mode_button.invoke()
+        self.root.update()
+        self.assertEqual(dialog.cget("background"), DARK_BACKGROUND)
+        self.assertEqual(style.lookup("Popup.TLabel", "background"), DARK_BACKGROUND)
+        self.assertEqual(style.lookup("Popup.TLabel", "foreground"), DARK_TEXT)
+        self.app.settings.dark_mode_button.invoke()
+        self.root.update()
+        self.assertEqual(dialog.cget("background"), "#f3f6fa")
+        self.assertEqual(style.lookup("Popup.TLabel", "background"), "#f3f6fa")
+        dialog.close()
+
+    def test_popup_styles_preserve_widget_geometry(self):
+        self.root.attributes("-alpha", 0)
+        self.root.deiconify()
+        self.root.geometry("1100x800+180+100")
+        self.root.update()
+        factories = (
+            lambda: (self.app.open_manual_entry(), self.app.manual_entry_dialog)[1],
+            lambda: (self.app.open_csv_import(), self.app.csv_import_dialog)[1],
+            lambda: (self.app.open_report(), self.app.report_dialog)[1],
+            lambda: (self.app.open_assessment(), self.app.assessment_dialog)[1],
+            lambda: (self.app.open_monitoring_protocol(), self.app.monitoring_protocol_dialog)[1],
+            lambda: MedicationDialog(self.app.medication_register),
+        )
+        for dark in (False, True):
+            if self.app.appearance.dark != dark:
+                self.app.settings.dark_mode_button.invoke()
+            for create in factories:
+                with patch.object(self.app.appearance, "apply_popup_widget"):
+                    dialog = create()
+                    self.root.update()
+                try:
+                    widgets = [dialog]
+                    for widget in widgets:
+                        widgets.extend(widget.winfo_children())
+                    mapped = [widget for widget in widgets if widget.winfo_ismapped()]
+                    def geometry(widget):
+                        return (widget.winfo_x(), widget.winfo_y(), widget.winfo_width(), widget.winfo_height(),
+                                widget.winfo_manager())
+                    before = {widget: geometry(widget) for widget in mapped}
+                    self.app.appearance.apply_popup_tree(dialog)
+                    self.root.update()
+                    for widget in mapped:
+                        self.assertEqual(geometry(widget), before[widget], (dark, str(dialog), str(widget)))
+                finally:
+                    dialog.close()
+                    self.root.update()
+
+    def test_help_window_remains_exempt_from_popup_centering(self):
+        with patch("bp_app.help_view.HelpView.open"):
+            self.app.open_help()
+        self.root.update()
+        help_window = self.app.help_window
+        self.assertFalse(getattr(help_window, "_themed_popup", False))
+        self.assertGreater(help_window.winfo_width(), 0)
+        self.assertGreater(help_window.winfo_height(), 0)
+        help_window.destroy()
+
+    def test_system_folder_dialog_is_owned_by_app(self):
+        with patch("bp_app.display.filedialog.askdirectory", return_value="") as chooser:
+            self.app.choose_folder()
+        self.assertIs(chooser.call_args.kwargs["parent"], self.root)
+
     def test_saved_preference_is_loaded_when_application_reopens(self):
         self.app.settings.dark_mode_button.invoke()
         other_root = tk.Tk()
@@ -525,6 +849,7 @@ class AppearanceTests(unittest.TestCase):
         self.assertTrue(other.settings.dark_mode.get())
         self.assertEqual(ttk.Style(other_root).theme_use(), DARK_THEME)
         self.assertEqual(other.note_entry.cget("background"), DARK_SURFACE)
+        self.assert_navigation_icons(other, True)
 
     def test_existing_and_new_dropdowns_follow_appearance_switches(self):
         combo = self.app.dashboard.accessibility
@@ -551,6 +876,7 @@ class AppearanceTests(unittest.TestCase):
         self.assertFalse(self.app.settings.dark_mode.get())
         self.assertFalse(self.app.appearance.dark)
         self.assertEqual(ttk.Style(self.root).theme_use(), original)
+        self.assert_navigation_icons(self.app, False)
         self.assertFalse((self.path / "appearance.json").exists())
         self.app.settings.dark_mode_button.invoke()
         with patch("bp_app.display.save_dark_mode", side_effect=OSError("cannot write")), \
@@ -559,6 +885,7 @@ class AppearanceTests(unittest.TestCase):
         error.assert_called_once()
         self.assertTrue(self.app.settings.dark_mode.get())
         self.assertTrue(self.app.appearance.dark)
+        self.assert_navigation_icons(self.app, True)
         self.assertTrue(load_dark_mode(self.path / "appearance.json"))
 
     def test_toggle_preserves_unsaved_fields(self):
